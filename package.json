@@ -1,0 +1,33 @@
+{
+  "name": "crypto-wallet-service",
+  "version": "1.0.0",
+  "description": "A secure, high-performance standalone wallet management microservice designed to handle multi-chain crypto deposits, real-time blockchain monitoring via high-speed caching, and automated sweeping logic. Built with Node.js, TypeScript, MongoDB, and Redis.",
+  "main": "index.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MostafaAzqandi/Crypto-wallet-service.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/MostafaAzqandi/Crypto-wallet-service/issues"
+  },
+  "homepage": "https://github.com/MostafaAzqandi/Crypto-wallet-service#readme",
+  "devDependencies": {
+    "@types/mongoose": "^5.11.96",
+    "@types/node": "^26.1.1",
+    "tsx": "^4.23.0",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "mongoose": "^9.7.4",
+    "redis": "^6.1.0"
+  }
+}
