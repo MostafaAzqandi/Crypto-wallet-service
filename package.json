@@ -20,14 +20,30 @@
   },
   "homepage": "https://github.com/MostafaAzqandi/Crypto-wallet-service#readme",
   "devDependencies": {
+    "@types/bitcoinjs-lib": "^4.0.1",
+    "@types/express": "^5.0.6",
     "@types/mongoose": "^5.11.96",
     "@types/node": "^26.1.1",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "@ton/crypto": "^3.3.0",
+    "@ton/ton": "^16.3.0",
+    "bip32": "^5.0.1",
+    "bip39": "^3.1.0",
+    "bitcoinjs-lib": "^7.0.1",
     "dotenv": "^17.4.2",
+    "ethers": "^6.17.0",
+    "express": "^5.2.1",
     "mongoose": "^9.7.4",
-    "redis": "^6.1.0"
+    "redis": "^6.1.0",
+    "tiny-secp256k1": "^2.2.4",
+    "tronweb": "^6.4.0"
+  },
+  "overrides": {
+    "uuid": "^11.1.1",
+    "ws": "^8.20.1"
   }
 }
