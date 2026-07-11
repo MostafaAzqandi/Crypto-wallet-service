@@ -106,6 +106,7 @@ The project adheres to a highly modular, decoupled layered architecture:
 - [x] Secured configuration paths using an isolated `.env` system and strict `.gitignore` rules.
 - [x] Programmed and integrated resilient connection lifecycle configurations for MongoDB and Redis drivers within `src/config/`.
 - [x] Built the foundational `Wallet` tracking data schema interface and model utilizing strict TypeScript generics.
+- [x] Constructed Mongoose schemas for Deposit transactions (`Transaction` model).
 
 ### In Progress
 
