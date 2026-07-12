@@ -13,7 +13,7 @@ const bip32 = BIP32Factory(ecc);
  * AddressService
  *
  * Handles deterministic public-only address generation for Phase 1 networks.
- * 🔒 SECURITY ARCHITECTURE: This class operates entirely on PUBLIC keys (xPubs / Wallet Strings).
+ * SECURITY ARCHITECTURE: This class operates entirely on PUBLIC keys (xPubs / Wallet Strings).
  * Private keys are strictly banned from this environment to keep the public API hacker-proof.
  */
 export class AddressService {
@@ -78,35 +78,6 @@ export class AddressService {
 
     if (!address) throw new Error("Bitcoin address derivation failed");
     return address;
-  }
-
-  /**
-   * 5. SOLANA (Native SOL & SPL Tokens)
-   * Math: Ed25519 Elliptic Curve.
-   * Crucial Constraint: Ed25519 does NOT mathematically support public-only hierarchical derivation (xPub).
-   * Solution: We use Solana's built-in deterministic Program Derived Address (PDA) system.
-   * By combining a safe master public wallet with a unique user database string seed,
-   * we generate infinite separate deposit addresses safely without loading any private keys.
-   */
-  public static async generateSolanaAddress(
-    rootPublicKeyString: string,
-    index: number,
-  ): Promise<string> {
-    if (!rootPublicKeyString)
-      throw new Error("SOLANA_PUBLIC_ROOT configuration is missing");
-
-    const basePublicKey = new PublicKey(rootPublicKeyString);
-    const programId = SystemProgram.programId; // Bound the address assignment strictly to the system run layer
-    const seed = `user_deposit_${index}`; // Unique, trace-friendly seed mapping to the DB index
-
-    // Compute the deterministic address asynchronously via internal sha256 curve operations
-    const derivedAddress = await PublicKey.createWithSeed(
-      basePublicKey,
-      seed,
-      programId,
-    );
-
-    return derivedAddress.toBase58(); // Returns standard base58 Solana address string
   }
 
   /**

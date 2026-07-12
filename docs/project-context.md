@@ -1,141 +1,68 @@
-# Project Context: Standalone Crypto Wallet Management Service
-
-This document serves as an authoritative context reference for the current design, state, and architectural decisions of the standalone Crypto Wallet Management Microservice. It is optimized for direct ingestion by an AI assistant or engineer to instantly bootstrap project context.
-
----
+# Project Context: Institutional Crypto Wallet API Service
 
 ## 1. Project Overview
 
-- **What the Project Does:** A secure, high-performance standalone microservice engineered to manage multi-chain cryptographic wallets, monitor real-time user blockchain deposits, orchestrate fee-pooling structures, and execute automated sweeping schedules.
-- **Main Goals:**
-  - Maintain strict operational independence from the core exchange platform.
-  - Generate individual, trackable user deposit addresses or tracking configurations across multiple layer-1 and layer-2 blockchains.
-  - Implement an asynchronous, fault-tolerant sweeping mechanism to pool distributed customer deposits back into a central corporate hot wallet.
-  - Provide an abstract interface enabling support for alternative blockchain protocols.
-- **Target Users:** Internal platform infrastructure components, automated exchange systems, and downstream financial ledgers.
+- **Type:** Training project built with commercial/B2B SaaS viability in mind (designed to be sold to cryptocurrency exchanges or fintech platforms).
+- **Core Product:** An independent, stateless, event-driven cryptocurrency wallet microservice that integrates seamlessly with an exchange main backend via internal REST APIs, Webhooks, and high-speed memory structures.
+- **Tech Stack:** Node.js, TypeScript, ES Modules (`import/export`), Express.js, MongoDB (Mongoose), and Redis.
 
 ---
 
-## 2. Technology Stack
+## 2. Architecture & Security Framework
 
-- **Programming Language:** TypeScript (v5.x) configured under strict compile-time verification options (`strict: true`, `moduleResolution: "NodeNext"`).
-- **Runtime Environment:** Node.js (v20+ / ES2022 syntax execution target).
-- **Web Framework:** Express.js (v4.x) utilizing custom TypeScript middleware definitions.
-- **Database Systems:**
-  - **Primary Database:** MongoDB via Mongoose ODM for persistence of addresses, transactions, and state.
-  - **Caching & State Engine:** Redis for managing real-time block scanner cursor positions, processing mutex locks, and managing API rate limits.
-- **Cryptographic & Blockchain Utilities:**
-  - `ethers` (v6.x) for EVM (Ethereum / BSC) and TRON derivation logic.
-  - `tronweb` (v6.x) for TRON Base58 address conversions.
-  - `bitcoinjs-lib` & `bip32` + `tiny-secp256k1` for Bitcoin Native SegWit address trees.
-  - `@solana/web3.js` for Solana Ed25519 deterministic Program Derived Addresses.
-- **Core Execution Utilities:** `tsx` for high-fidelity hot-reloading development environments, and `tsc` for outputting clean JavaScript builds to the `dist/` directory for production.
+- **Security Boundary:** The Wallet API Service is _strictly public-key only_. It does not store or touch seed phrases or private keys.
+- **The Vault Pattern:** Key pair generation, transaction signing, and seed storage are entirely offloaded to an isolated, secure, and whitelisted internal Transaction Signer / Vault tier.
+- **Access Control:** All API surfaces are designed to be IP-whitelisted, rate-limited, and authenticated via internal tokens/HMAC signatures.
+- **Idempotency Engine:** Built to prevent duplicate transaction processing or double-crediting at the database and application levels using compound unique indexes and Redis locks.
 
 ---
 
-## 3. Database Design (Planned Core Schema)
+## 3. Network & Derivation Strategy (Phase 1)
 
-### Entities & Relationships
+The service handles dynamic address allocation across multiple blockchain curves:
 
-- **Wallet / Address Model:**
-  - `userId`: Unique reference mapping back to the primary platform user account.
-  - `blockchain`: String identifier denoting the network (`'BTC'`, `'ETH'`, `'BSC'`, `'TRON'`, `'SOL'`, `'TON'`).
-  - `address`: The physical public wallet string generated for deposits.
-  - `derivationIndex`: Sequential integer ensuring determinism when calculating multi-addresses from parent scopes (`xPub` index or Solana PDA seed index).
-  - `memo`: Optional tracking payload string specifically required for networks using shared-address architectures (`TON`).
-- **Transaction / Deposit Model:**
-  - `txHash`: Unique cryptographic identifier of the on-chain event (Primary key constraint).
-  - `address`: Target deposit address matching a registered wallet model document.
-  - `memo`: Payload tracking verification to identify deposits targeting shared addresses.
-  - `amount`: Precise decimal value indicating the incoming token value.
-  - `asset`: Token designation indicator (e.g., `'USDT'`, `'TRX'`, `'SOL'`).
-  - `status`: State tracking enumeration (`'detected'`, `'seeding_gas'`, `'sweeping'`, `'completed'`).
+| Blockchain   | Asset Type          | Derivation Strategy                 | Implementation Detail                                                                                                     |
+| :----------- | :------------------ | :---------------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
+| **Bitcoin**  | BTC (Native SegWit) | Hierarchical Deterministic ($xPub$) | BIP84 standard (`bc1...` addresses). Uses `bitcoinjs-lib` and `bip32`.                                                    |
+| **Ethereum** | ETH & ERC20 (USDT)  | Hierarchical Deterministic ($xPub$) | BIP44 standard ($m/44'/60'/0'/0$). Uses `ethers`.                                                                         |
+| **BSC**      | BNB & BEP20         | Hierarchical Deterministic ($xPub$) | Shares exact derivation curve and path with Ethereum.                                                                     |
+| **TRON**     | TRX & TRC20 (USDT)  | Hierarchical Deterministic ($xPub$) | Derived via EVM math, then converted via `TronWeb` base58 encoding.                                                       |
+| **Solana**   | SOL & SPL Tokens    | Pre-Generated Pool Allocation       | Ed25519 curve constraint. Vault pre-seeds a `SolanaPool` database collection; API claims keys atomically.                 |
+| **TON**      | TON & Jettons       | Master Wallet + Memo ID             | Shared central corporate wallet. Users are uniquely identified via a numeric metadata Memo tag ($100000 + \text{index}$). |
 
 ---
 
-## 4. Authentication & Authorization (Planned Structure)
+## 4. Database & Cache Layout (MongoDB + Redis)
 
-- **Service-to-Service Authentication:** Since this microservice is strictly non-public, interactions from the main exchange core are protected via highly secure JSON Web Token (JWT) signatures or internal static secret API headers.
-- **Middleware Pipeline:**
-  ```text
-  Incoming Request ──> Rate Limiter ──> Auth Middleware ──> Validator ──> Controller
-  ```
+### MongoDB Models (`/src/models`)
 
-## 5. API Design (Planned & Evolving Routes)
+- **`Wallet.ts`:** Maps `userId` and `blockchain` to a derived address and its respective `derivationIndex`. Features a unique compound index on `{ userId: 1, blockchain: 1 }`.
+- **`SolanaPool.ts`:** Manages pre-generated independent Solana public addresses, tracking assignment state via `isAllocated` and `assignedToUser`.
+- **`Transaction.ts`:** Logs detected deposits. Guarded against double-crediting using a compound unique index on `{ txHash: 1, address: 1 }` (allowing multi-output UTXO chains like Bitcoin).
 
-- \*\*Core Integration Contracts
-- \*\*POST /api/v1/wallets/generate -> Allocates and derives an independent public deposit configuration for a specific userId.
+### Redis Cache Blueprint (`/src/config/redis.ts`)
 
-- \*\*GET /api/v1/transactions/deposit-history -> Fetches recent on-chain transactions stored by the scanner.
+Powering up the high-speed background blockchain scanner using RAM lookups to bypass MongoDB I/O bottlenecks:
 
-- \*\*POST /api/v1/sweeper/trigger -> Manually wakes up or overrides automated cron routines to pool tokens into corporate addresses.
-
----
-
-## 6. Current Implementation Status
-
-### Completed
-
-- [x] Set up a Private GitHub Repository infrastructure using standard copyright configurations.
-- [x] Configured strict TypeScript compiler properties (`tsconfig.json`) leveraging native type resolutions (`NodeNext`).
-- [x] Formulated the initial workspace folder topology (`src/config`, `models`, `services`, `controllers`, `routes`).
-- [x] Tested structural hot-reload configurations and verified automated script loops (`npm run dev`).
-- [x] Installed runtime dependencies for MongoDB (Mongoose), Redis, and environment variables (dotenv).
-- [x] Secured configuration paths using an isolated `.env` system and strict `.gitignore` rules.
-- [x] Programmed and integrated resilient connection lifecycle configurations for MongoDB and Redis drivers within `src/config/`.
-- [x] Built the Core Address Generation Layer (`src/services/addressService.ts`) providing full support for the Phase 1 target network scope:
-  - **EVM (ETH / BSC):** Standard `xPub` unhardened path derivation.
-  - **TRON:** Underlying `xPub` derivation transformed via `41` byte network hex prefixing and Base58 encoding.
-  - **Bitcoin:** Native SegWit Bech32 (`bc1`) structural generations.
-  - **Solana:** Asynchronous PDA generation utilizing public master roots combined with dynamic string seeds (`PublicKey.createWithSeed`).
-  - **TON:** Master Wallet destination + unique user numerical Memo assignment profiles.
-
-### In Progress
-
-### Remaining Foundation Work
-
-- [ ] Programming the automated Block Scanner loop daemon to track incoming native tokens and contract events (ERC20/BEP20/TRC20).
-- [ ] Coding the 2-step Sweeper logic microservice wrapper (gas fueling and token collection operations).
-
-### Completed
-
-- [x] Set up a Private GitHub Repository infrastructure using standard copyright configurations.
-- [x] Configured strict TypeScript compiler properties (`tsconfig.json`) leveraging native type resolutions (`NodeNext`).
-- [x] Formulated the initial workspace folder topology (`src/config`, `models`, `services`, `controllers`, `routes`)[cite: 1].
-- [x] Tested structural hot-reload configurations and verified automated script loops (`npm run dev`)[cite: 1].
-- [x] Installed runtime dependencies for MongoDB (Mongoose), Redis, and environment variables (dotenv).
-- [x] Secured configuration paths using an isolated `.env` system and strict `.gitignore` rules.
-- [x] Programmed and integrated resilient connection lifecycle configurations for MongoDB and Redis drivers within `src/config/`.
-- [x] Built the foundational `Wallet` tracking data schema interface and model utilizing strict TypeScript generics.
-- [x] Constructed Mongoose schemas for Deposit transactions (`Transaction` model).
-
-### In Progress
-
-- [x] Reviewing and establishing basic TypeScript core foundations (Interfaces, Union types, and Generics) before expanding code layers.
-
-### Remaining Foundation Work
-
-- [x] Constructing Mongoose schemas for Deposit transactions (`Transaction` model)[cite: 1].
-- [x] Building the Core Address Generation system using cryptographic HD wallet functions[cite: 1].
-- [ ] Programming the automated Block Scanner loop daemon and the 2-step Sweeper logic (gas fueling and token collection)[cite: 1].
+- `scanner:addresses:{chain}` (Set) -> Active user deposit addresses stored in lowercase for $O(1)$ block hit-testing.
+- `scanner:whitelist:{chain}` (Set) -> Contract addresses of officially supported tokens (e.g., USDT) to auto-drop spam.
+- `scanner:last_block:{chain}` (String) -> Persisted cursor marking the last successfully parsed block number.
+- `tx:processing:{txHash}` (String + TTL) -> Fast distributed locking mechanism to prevent worker race conditions.
 
 ---
 
-## 7. Important Structural Decisions & Principles
+## 5. Current Implementation Progress
 
-- **Gas Management Loop (The 2-Step Fee Rule):** Blockchains natively prohibit paying transaction fees (gas) using arbitrary smart contract tokens (e.g., paying a TRON network fee using USDT tokens). Therefore, the backend must dynamically balance corporate pools by injecting native gas funds (`TRX` or `ETH`) into user addresses before sweeping tokens.
-- **The Virtual Deduction Illusion:** To prevent users from needing to buy or handle native network gas tokens, the backend automatically offsets corporate gas expenditures by computing deductions against user platform profile accounts on the database layer. This ensures the physical corporate wallet collects full on-chain token counts while the internal system ledger remains balanced.
-- **Decoupled Sweeper Context:** Sweeping requires signing with master private keys (`xPrv` or raw seeds). To avoid storing these keys inside the public web container, sweeping code will be handled entirely via decoupled scripts or firesafe cron worker agents that never expose their memory to incoming network traffic.
-
----
-
-## 8. Known Issues & Lessons Learned
-
-- **SSH vs HTTPS Git Handshakes:** Standard public-key configuration conflicts can impede rapid workspace deployment over raw SSH interfaces. Opting into explicitly secured Personal Access Token (PAT) authentication configurations via strict HTTPS links resolves network handshake bottlenecks instantly.
-- **Elliptic Curve Incompatibilities (Secp256k1 vs Ed25519):** Secp256k1 networks (Bitcoin, Ethereum, BSC, TRON) support unhardened derivation using a shared `xPub` string wrapper. Ed25519 networks (Solana, TON) do not mathematically support public-only hierarchical derivation. Solana requires a Program Derived Address (PDA) seed framework, while TON requires an external tracking payload (Memo / Destination Tag) pointing to a uniform corporate address configuration.
+- **`src/server.ts`:** Sequential data-layer bootstrap server for runtime testing.
+- **`src/config/`:** Database initialization files for Mongoose and native Redis clients.
+- **`src/services/addressService.ts`:** Cryptographic mathematical utility parsing $xPub$ tracks for BTC, EVM, TRON, and configuration maps for TON/Solana.
+- **`src/services/walletService.ts`:** Core business engine utilizing atomic Redis `.incr()` indexes for concurrency protection, explicit pool routing for Solana, and write-through mapping directly into the live Redis scanner cache sets.
+- **`.env`:** Highly clean configuration structure using explicitly isolated public roots, internal application tokens, and local infrastructure connection string values.
 
 ---
 
-## 9. Immediate Next Steps
+## 6. Pending Design Tasks / Next Steps
 
-1. Formulate the core `WalletService` orchestrator to safely look up, query, and provision empty database indexes for users requesting multi-chain configurations.
+1. **Blockchain Monitoring Workers:** Writing the loop systems to parse node blocks, cross-reference the Redis address sets, track blocks confirmations, and mark finality.
+2. **Webhook & Resiliency Layers:** Creating a queueing machine (e.g., BullMQ) with an exponential backoff retry network to reliably notify the main exchange platform engine.
+3. **The Sweeper Engine:** Structuring the out-of-gas fallback provisioning scripts and transaction unsigned builder blocks destined for the secure signing vault.
