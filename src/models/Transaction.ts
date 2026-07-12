@@ -1,62 +1,32 @@
-import { Schema, model, Document } from "mongoose";
+import { Schema, model } from "mongoose";
 
-export interface ITransaction extends Document {
+// Ensure your interface includes userId if you are using one:
+export interface ITransaction {
   txHash: string;
   address: string;
-  amount: number;
-  asset: "USDT" | "TRX" | "ETH" | "BNB" | "BTC" | "TON" | "SOL";
-  blockchain: "TRON" | "ETHEREUM" | "BSC" | "BITCOIN" | "TON" | "SOLANA";
-  confirmations: number;
+  blockchain: string;
+  amount: string;
+  userId: string; // <--- Add this to your type/interface if present
   status: "detected" | "seeding_gas" | "sweeping" | "completed" | "failed";
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-const TransactionSchema = new Schema<ITransaction>(
-  {
-    txHash: {
-      type: String,
-      required: true,
-      index: true,
-    },
-    address: {
-      type: String,
-      required: true,
-      index: true,
-    },
-    amount: {
-      type: Number,
-      required: true,
-    },
-    asset: {
-      type: String,
-      required: true,
-      enum: ["USDT", "TRX", "ETH", "BNB", "BTC", "TON", "SOL"],
-    },
-    blockchain: {
-      type: String,
-      required: true,
-      enum: ["TRON", "ETHEREUM", "BSC", "BITCOIN", "TON", "SOLANA"],
-    },
-    confirmations: {
-      type: Number,
-      default: 0,
-    },
-    status: {
-      type: String,
-      required: true,
-      enum: ["detected", "seeding_gas", "sweeping", "completed", "failed"],
-      default: "detected",
-    },
+const transactionSchema = new Schema<ITransaction>({
+  txHash: { type: String, required: true, lowercase: true },
+  address: { type: String, required: true, lowercase: true },
+  blockchain: { type: String, required: true },
+  amount: { type: String, required: true },
+  userId: { type: String, required: true, index: true }, // <--- ADD THIS LINE HERE
+  status: {
+    type: String,
+    required: true,
+    enum: ["detected", "seeding_gas", "sweeping", "completed", "failed"],
   },
-  {
-    timestamps: true,
-  },
-);
+});
 
-TransactionSchema.index({ txHash: 1, address: 1 }, { unique: true });
+// Compound unique index to prevent double-crediting
+transactionSchema.index({ txHash: 1, address: 1 }, { unique: true });
 
 export const Transaction = model<ITransaction>(
   "Transaction",
-  TransactionSchema,
+  transactionSchema,
 );

@@ -1,7 +1,7 @@
-import { Wallet } from "../models/Wallet.js";
-import { SolanaPool } from "../models/SolanaPool.js";
+import { Wallet } from "../../models/Wallet.js";
+import { SolanaPool } from "../../models/SolanaPool.js";
 import { AddressService } from "./addressService.js";
-import { redisClient } from "../config/redis.js";
+import { redisClient } from "../../config/redis.js";
 
 type BlockchainType =
   | "TRON"
