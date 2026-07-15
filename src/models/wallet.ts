@@ -1,40 +1,41 @@
-import { Schema, model, Document } from 'mongoose';
+import mongoose, { Schema, Document } from "mongoose";
+import { Blockchain } from "../types/index.js";
 
-export interface IWallet extends Document {
+export interface IWalletDocument extends Document {
   userId: string;
-  blockchain: 'TRON' | 'ETHEREUM' | 'BSC' | 'BITCOIN' | 'TON' | 'SOLANA';
+  blockchain: Blockchain;
   address: string;
-  derivationIndex: number;
+  memo?: string; // Stored as a string (can be a unique numeric ID like "4820194")
+  derivationIndex: number; // For non-memo chains (or the index used to derive the central TON wallet itself)
   createdAt: Date;
 }
 
-const WalletSchema = new Schema<IWallet>({
-  userId: { 
-    type: String, 
-    required: true, 
-    index: true 
+const WalletSchema = new Schema<IWalletDocument>(
+  {
+    userId: { type: String, required: true },
+    blockchain: { type: String, required: true, uppercase: true },
+    address: {
+      type: String,
+      required: true,
+      trim: true,
+      set: function (val: string) {
+        const chain = this.blockchain || "";
+        if (chain === "ETHEREUM" || chain === "BSC") {
+          return val.toLowerCase();
+        }
+        return val;
+      },
+    },
+    memo: { type: String, default: null, index: true },
+    derivationIndex: { type: Number, required: true },
   },
-  blockchain: { 
-    type: String, 
-    required: true, 
-    enum: ['TRON', 'ETHEREUM', 'BSC', 'BITCOIN', 'TON', 'SOLANA'] 
-  },
-  address: { 
-    type: String, 
-    required: true, 
-    unique: true, 
-    index: true 
-  },
-  derivationIndex: { 
-    type: Number, 
-    required: true 
-  },
-  createdAt: { 
-    type: Date, 
-    default: Date.now 
-  }
-});
+  { timestamps: true },
+);
 
-WalletSchema.index({ userId: 1, blockchain: 1 }, { unique: true });
+// We need a unique constraint that supports both models:
+// 1. For normal chains: Address must be unique per blockchain.
+// 2. For TON (Memo strategy): The combination of Address + Memo must be unique per blockchain.
+WalletSchema.index({ blockchain: 1, address: 1, memo: 1 }, { unique: true });
+WalletSchema.index({ userId: 1, blockchain: 1 });
 
-export const Wallet = model<IWallet>('Wallet', WalletSchema);
+export const Wallet = mongoose.model<IWalletDocument>("Wallet", WalletSchema);

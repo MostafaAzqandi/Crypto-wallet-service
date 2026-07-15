@@ -1,13 +1,14 @@
 import { Queue } from "bullmq";
+import { IWebhookPayload } from "../../types/index.js";
 
 const bullMqConnectionOptions = {
   host: process.env.REDIS_HOST || "127.0.0.1",
   port: parseInt(process.env.REDIS_PORT || "6379", 10),
   password: process.env.REDIS_PASSWORD || undefined,
-  maxRetriesPerRequest: null, // Required by BullMQ architecture
+  maxRetriesPerRequest: null,
 };
 
-export const webhookQueue = new Queue("wallet-webhooks", {
+export const webhookQueue = new Queue<IWebhookPayload>("wallet-webhooks", {
   connection: bullMqConnectionOptions,
   defaultJobOptions: {
     attempts: 5,
@@ -20,22 +21,10 @@ export const webhookQueue = new Queue("wallet-webhooks", {
   },
 });
 
-export interface IWebhookPayload {
-  eventId: string;
-  userId: string;
-  blockchain: string;
-  address: string;
-  txHash: string;
-  amount: string;
-  asset: "NATIVE" | "TOKEN";
-  tokenContract?: string;
-  memo?: string;
-}
-
 export async function queueDepositWebhook(
   payload: IWebhookPayload,
 ): Promise<void> {
+  // Deduplicates multiple delivery attempts of the exact same deposit
   const jobName = `deposit-${payload.blockchain}-${payload.txHash}-${payload.address}`;
-
   await webhookQueue.add(jobName, payload, { jobId: jobName });
 }

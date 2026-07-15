@@ -1,24 +1,30 @@
-import { Wallet } from "../../models/Wallet.js";
-import { SolanaPool } from "../../models/SolanaPool.js";
+import { Wallet } from "../models/Wallet.js";
+import { SolanaPool } from "../models/SolanaPool.js";
 import { AddressService } from "./addressService.js";
-import { redisClient } from "../../config/redis.js";
-
-type BlockchainType =
-  | "TRON"
-  | "ETHEREUM"
-  | "BSC"
-  | "BITCOIN"
-  | "TON"
-  | "SOLANA";
+import { redisClient } from "../config/redis.js";
+import { Blockchain } from "../types/index.js"; // Importing your centralized type!
 
 export class WalletService {
+  /**
+   * Safe helper to normalize address casing for Redis sets based on the network type
+   */
+  private static formatScannerAddress(
+    address: string,
+    blockchain: Blockchain,
+  ): string {
+    if (blockchain === "ETHEREUM" || blockchain === "BSC") {
+      return address.toLowerCase();
+    }
+    return address; // Keep original case for BTC, SOL, TON, TRON
+  }
+
   /**
    * Retrieves an existing deposit address configuration for a user or
    * allocates a fresh one safely, keeping the high-speed Redis scanner cache warm.
    */
   public static async getOrCreateAddress(
     userId: string,
-    blockchain: BlockchainType,
+    blockchain: Blockchain, // Explicitly typed with your core Blockchain type!
   ): Promise<string | { address: string; memo: string }> {
     // 1. Check database for an existing wallet mapping
     const existingWallet = await Wallet.findOne({ userId, blockchain });
@@ -37,27 +43,43 @@ export class WalletService {
       return await this.allocateSolanaFromPool(userId);
     }
 
-    // 3. Race-Condition Protection: Use Redis to track dynamic derivation indexes atomically
+    // 3. Race-Condition Proof Index Synchronization
     const indexKey = `wallet:next_index:${blockchain}`;
-    let nextIndex = await redisClient.incr(indexKey);
+    const lockKey = `wallet:lock:${blockchain}`;
 
-    if (nextIndex === 1) {
-      // If Redis key was empty, find the highest existing index in MongoDB to sync up
-      const highestWallet = await Wallet.findOne({ blockchain }).sort({
-        derivationIndex: -1,
+    const exists = await redisClient.exists(indexKey);
+    if (!exists) {
+      const acquiredLock = await redisClient.set(lockKey, "locked", {
+        NX: true,
+        EX: 5,
       });
-      if (highestWallet) {
-        nextIndex = highestWallet.derivationIndex + 1;
-        await redisClient.set(indexKey, nextIndex);
+      if (acquiredLock) {
+        try {
+          const stillNotExists = !(await redisClient.exists(indexKey));
+          if (stillNotExists) {
+            const highestWallet = await Wallet.findOne({ blockchain }).sort({
+              derivationIndex: -1,
+            });
+            const startIndex = highestWallet
+              ? highestWallet.derivationIndex + 1
+              : 0;
+            await redisClient.set(indexKey, startIndex);
+          }
+        } finally {
+          await redisClient.del(lockKey);
+        }
       } else {
-        nextIndex = 0; // First address on this network line
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return this.getOrCreateAddress(userId, blockchain);
       }
-    } else {
-      nextIndex = nextIndex - 1; // Convert 1-based INCR return to 0-based derivation index
     }
+
+    const rawNextIndex = await redisClient.incr(indexKey);
+    const nextIndex = rawNextIndex - 1; // Convert to 0-based index
 
     // 4. Cryptographic Derivation Routing
     let derivedAddress = "";
+    let memo: string | undefined = undefined;
     const xpub = process.env[`${blockchain}_XPUB`];
     const tonMasterAddress = process.env.TON_MASTER_ADDRESS;
 
@@ -76,7 +98,12 @@ export class WalletService {
         );
         break;
       case "TON":
-        derivedAddress = tonMasterAddress!; // TON maps everyone to the central master company wallet
+        derivedAddress = tonMasterAddress!;
+        const tonConfig = AddressService.generateTonMemoConfig(
+          derivedAddress,
+          nextIndex,
+        );
+        memo = tonConfig.memo;
         break;
       default:
         throw new Error(`Unsupported blockchain routing path: ${blockchain}`);
@@ -89,22 +116,35 @@ export class WalletService {
         blockchain,
         address: derivedAddress,
         derivationIndex: nextIndex,
+        memo: memo,
       });
 
-      // PUSH TO SCANNER CACHE: Add to the Redis Set tracking active deposit destinations
       const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
-      await redisClient.sAdd(cacheKey, derivedAddress.toLowerCase());
+      const formattedAddressForCache = this.formatScannerAddress(
+        derivedAddress,
+        blockchain,
+      );
+      await redisClient.sAdd(cacheKey, formattedAddressForCache);
     } catch (dbError: any) {
-      // Handle rare edge-case duplicate calls gracefully
       if (dbError.code === 11000) {
+        await redisClient.decr(indexKey);
+
         const fallbackWallet = await Wallet.findOne({ userId, blockchain });
-        if (fallbackWallet) return fallbackWallet.address;
+        if (fallbackWallet) {
+          if (blockchain === "TON") {
+            return AddressService.generateTonMemoConfig(
+              fallbackWallet.address,
+              fallbackWallet.derivationIndex,
+            );
+          }
+          return fallbackWallet.address;
+        }
       }
       throw dbError;
     }
 
     if (blockchain === "TON") {
-      return AddressService.generateTonMemoConfig(derivedAddress, nextIndex);
+      return { address: derivedAddress, memo: memo! };
     }
 
     return derivedAddress;
@@ -112,10 +152,8 @@ export class WalletService {
 
   /**
    * Secure Solana Allocation Strategy
-   * Pulls an unallocated independent keypair from the pre-generated pool atomically.
    */
   private static async allocateSolanaFromPool(userId: string): Promise<string> {
-    // 1. Attempt to grab an address
     let poolWallet = await SolanaPool.findOneAndUpdate(
       { isAllocated: false },
       {
@@ -128,11 +166,8 @@ export class WalletService {
       { new: true, sort: { derivationIndex: 1 } },
     );
 
-    // 2. CRITICAL FALLBACK: If pool is empty, trigger an auto-replenish from the vault
     if (!poolWallet) {
-      console.warn(
-        "Solana pool empty! Triggering synchronous auto-replenish from secure vault...",
-      );
+      console.warn("Solana pool empty! Triggering auto-replenish...");
 
       const response = await fetch(
         `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
@@ -142,7 +177,7 @@ export class WalletService {
             "Content-Type": "application/json",
             Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
           },
-          body: JSON.stringify({ batchSize: 5000 }), // Ask for 5,000 addresses
+          body: JSON.stringify({ batchSize: 5000 }),
         },
       );
 
@@ -151,7 +186,6 @@ export class WalletService {
           "Failed to communicate with Vault during pool exhaustion event.",
         );
 
-      // Retry the lookup now that the vault has freshly populated the SolanaPool collection
       poolWallet = await SolanaPool.findOneAndUpdate(
         { isAllocated: false },
         {
@@ -170,11 +204,12 @@ export class WalletService {
         );
     }
 
-    // 3. Keep the high-speed scanner warm
-    await redisClient.sAdd(
-      "scanner:addresses:solana",
-      poolWallet.address.toLowerCase(),
+    const cacheKey = "scanner:addresses:solana";
+    const formattedAddressForCache = this.formatScannerAddress(
+      poolWallet.address,
+      "SOLANA",
     );
+    await redisClient.sAdd(cacheKey, formattedAddressForCache);
 
     return poolWallet.address;
   }

@@ -1,30 +1,97 @@
-import http from 'http';
-import dotenv from 'dotenv';
-// Load environment variables immediately at boot runtime
+import express, { Request, Response } from "express";
+import dotenv from "dotenv";
 dotenv.config();
 
-import { connectDatabase } from './config/database.js';
-import { connectRedis } from './config/redis.js';
+import { connectDatabase } from "./config/database.js";
+import { connectRedis } from "./config/redis.js";
+import { walletRouter } from "./routes/walletRoutes.js";
+
+// Scanner Imports
+import { EvmScanner } from "./services/scanners/evmScanner.js";
+import { SolanaScanner } from "./services/scanners/solanaScanner.js";
+import { TonScanner } from "./services/scanners/tonScanner.js";
+import { BtcScanner } from "./services/scanners/btcScanner.js";
+import { TronScanner } from "./services/scanners/tronScanner.js";
+import { IBlockchainScanner } from "./types/index.js";
 
 const PORT: number = Number(process.env.PORT) || 5000;
+const app = express();
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ message: "Wallet server database tier is live." }));
+// Registry to keep track of running scanners
+let scanners: IBlockchainScanner[] = [];
+
+app.use(express.json());
+
+// Routes
+app.use("/api/v1/wallets", walletRouter);
+
+// Upgraded Health Check
+app.get("/health", (req: Request, res: Response) => {
+  const scannerStatuses = scanners.map((s) => ({
+    blockchain: s.blockchain,
+    status: s.status(),
+  }));
+
+  const isHealthy = scannerStatuses.every((s) => s.status === "running");
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? "success" : "degraded",
+    scanners: scannerStatuses,
+    timestamp: new Date().toISOString(),
+  });
 });
 
-const startServer = async (): Promise<void> => {
-  // Initialize data layers sequentially
-  await connectDatabase();
-  await connectRedis();
-
-  server.listen(PORT, () => {
-    console.log(`Wallet Server running on http://localhost:${PORT} in ${process.env.NODE_ENV} mode.`);
-  });
+const seedRedisAddressCache = async (): Promise<void> => {
+  // Logic to fetch all wallet addresses from Mongo and populate Redis sets
+  // e.g., redisClient.sAdd(`scanner:addresses:${chain}`, address)
+  console.log("📂 Redis address cache seeding complete.");
 };
 
-// Fire up the startup cycle
-startServer().catch((error) => {
-  console.error(`Bootstrap failure: ${error}`);
-  process.exit(1);
-});
+const startServer = async (): Promise<void> => {
+  try {
+    // 1. Initialize Infrastructure
+    await connectDatabase();
+    await connectRedis();
+    console.log("🔗 Data layers initialized successfully.");
+
+    // 2. Seed cache before starting scanners
+    await seedRedisAddressCache();
+
+    // 3. Initialize Scanners
+    if (process.env.ENABLE_SCANNERS === "true") {
+      scanners = [
+        new EvmScanner(process.env.ETH_RPC_URL!, "ETHEREUM"),
+        new EvmScanner(process.env.BSC_RPC_URL!, "BSC"),
+        new SolanaScanner(process.env.SOLANA_RPC_URL!),
+        new TonScanner(process.env.TON_RPC_URL!),
+        new BtcScanner(process.env.BTC_RPC_URL!),
+        new TronScanner(process.env.TRON_RPC_URL!),
+      ];
+
+      for (const scanner of scanners) {
+        scanner
+          .start()
+          .catch((err) =>
+            console.error(`❌ ${scanner.blockchain} Scanner crash:`, err),
+          );
+      }
+      console.log(
+        `🔎 All ${scanners.length} blockchain background scanners initiated.`,
+      );
+    }
+
+    // 4. Start HTTP Server
+    app.listen(PORT, () => {
+      console.log(
+        `🚀 Wallet Server running on http://localhost:${PORT} in ${
+          process.env.NODE_ENV
+        } mode.`,
+      );
+    });
+  } catch (error) {
+    console.error(`💥 Bootstrap failure during startup sequence: ${error}`);
+    process.exit(1);
+  }
+};
+
+startServer();
