@@ -9,6 +9,7 @@ export type Blockchain =
   | "SOLANA"
   | "TON";
 
+export const EVM_CHAINS: readonly Blockchain[] = ["ETHEREUM", "BSC"];
 /**
  * Standard asset types handled by the platform ledger
  */
