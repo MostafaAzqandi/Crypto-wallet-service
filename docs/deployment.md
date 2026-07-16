@@ -1,0 +1,95 @@
+# Deployment
+
+## Prerequisites
+
+- Node.js (version compatible with the ES2022/NodeNext TypeScript config in `tsconfig.json`)
+- MongoDB instance
+- Redis instance
+- RPC/API access for each chain being scanned (see environment variables below)
+- An external Vault/signing service already deployed and reachable (required for the sweeper once it's implemented; not required for address issuance and deposit detection alone)
+
+## Install & run
+
+```bash
+npm install
+
+# Development (auto-reload)
+npm run dev
+
+# Production
+npm run build
+npm start
+```
+
+## Environment variables
+
+> **Not yet enforced at startup.** The application currently reads these via direct `process.env` access without a validation layer — a missing value typically surfaces as a runtime error the first time it's needed, not as a clean boot-time failure. See `roadmap.md` for the plan to add startup validation (e.g., Zod). Until then, double-check this list manually before deploying.
+
+### Core
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `PORT` | No (defaults to `5000`) | HTTP port |
+| `NODE_ENV` | Yes | `development` bypasses the IP-whitelist check and enables verbose error output — **must** be set to something else in production |
+| `MONGO_URI` | Yes | MongoDB connection string |
+| `REDIS_URL` | Yes (or `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`, see below) | Redis connection string for the app's own client |
+| `ENABLE_SCANNERS` | No | Set to `true` to start all six blockchain scanners on boot. Currently an all-or-nothing switch per process — see `architecture.md`/`roadmap.md` for the plan to decouple scanners from API replicas |
+
+### Queue (BullMQ / Redis for the job queue specifically)
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `REDIS_HOST` | Yes | Redis host used by the BullMQ connection |
+| `REDIS_PORT` | Yes | Redis port used by the BullMQ connection |
+| `REDIS_PASSWORD` | If applicable | Redis auth |
+
+### API security
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `INTERNAL_API_SECRET` | Yes | Shared secret the exchange backend sends as `x-api-key` |
+| `ALLOWED_EXCHANGE_IPS` | Yes (recommended) | Comma-separated IP allowlist for callers of this API. Defaults to loopback only if unset — **make sure this is set explicitly for any non-local deployment**, and see `security.md` regarding `trust proxy` if this sits behind a load balancer |
+
+### Webhook delivery
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `EXCHANGE_WEBHOOK_URL` | Yes | URL this service POSTs deposit events to |
+| `WEBHOOK_SECRET` | Yes | HMAC-SHA256 signing secret for outbound webhooks |
+
+### Address derivation (per chain)
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ETHEREUM_XPUB` | Yes (if ETH enabled) | Extended public key for Ethereum HD derivation |
+| `BSC_XPUB` | Yes (if BSC enabled) | Extended public key for BSC HD derivation |
+| `TRON_XPUB` | Yes (if TRON enabled) | Extended public key for TRON HD derivation |
+| `BITCOIN_XPUB` | Yes (if BTC enabled) | Extended public key (accepts `zpub`/`ypub`/`vpub`/`upub`, auto-normalized) for Bitcoin HD derivation |
+| `TON_MASTER_ADDRESS` | Yes (if TON enabled) | Shared TON deposit address; users are disambiguated by memo |
+| `VAULT_SERVICE_URL` | Yes (if Solana enabled) | External Vault endpoint used to replenish the Solana address pool when it runs low |
+
+### Blockchain connectivity
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `BTC_RPC_URL` | Yes (if BTC enabled) | Bitcoin JSON-RPC node URL |
+| `ETH_RPC_URL` | Yes (if ETH enabled) | Ethereum JSON-RPC provider URL |
+| `BSC_RPC_URL` | Yes (if BSC enabled) | BSC JSON-RPC provider URL |
+| `TRON_RPC_URL` | Yes (if TRON enabled) | TRON full-node HTTP API URL |
+| `SOLANA_RPC_URL` | Yes (if Solana enabled) | Solana RPC endpoint |
+| `TON_RPC_URL` | Yes (if TON enabled) | TON API base URL (TonCenter-compatible) |
+| `TONCENTER_API_KEY` | Recommended | API key for the TON RPC provider, to avoid public rate limits |
+
+## Health checks
+
+`GET /health` is unauthenticated and reports per-chain scanner status (`running`/`stopped`/`error`) plus an overall `success`/`degraded` status. Suitable as a liveness/readiness probe today, though see `security.md` regarding whether this level of internal detail should be exposed without authentication in production.
+
+## Data seeding
+
+`AssetConfig` (which chains/tokens are actively scanned) has no seed script or admin API yet — documents currently need to be inserted into MongoDB directly. See `roadmap.md`.
+
+## Operational gaps to plan around until closed (see `roadmap.md`)
+
+- No graceful shutdown handling — restarts/deploys can interrupt in-flight scanner work or webhook delivery without draining first.
+- No cursor persistence for block-based scanners — a restart causes each scanner to resume from the current chain tip, not where it left off. Plan deploy windows accordingly until this is fixed.
+- No horizontal-scaling guidance beyond "one process runs everything" — running multiple instances with `ENABLE_SCANNERS=true` on more than one will duplicate scanning work.

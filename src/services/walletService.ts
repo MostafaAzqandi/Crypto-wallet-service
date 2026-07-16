@@ -3,6 +3,7 @@ import { SolanaPool } from "../models/SolanaPool.js";
 import { AddressService } from "./addressService.js";
 import { redisClient } from "../config/redis.js";
 import { Blockchain } from "../types/index.js"; // Importing your centralized type!
+import { AppError } from "../utils/AppError.js";
 
 export class WalletService {
   /**
@@ -106,7 +107,10 @@ export class WalletService {
         memo = tonConfig.memo;
         break;
       default:
-        throw new Error(`Unsupported blockchain routing path: ${blockchain}`);
+        throw new AppError(
+          `Unsupported blockchain routing path: ${blockchain}`,
+          400,
+        );
     }
 
     // 5. Atomic Storage & Redis Warmup Integration
@@ -182,8 +186,9 @@ export class WalletService {
       );
 
       if (!response.ok)
-        throw new Error(
+        throw new AppError(
           "Failed to communicate with Vault during pool exhaustion event.",
+          response.status,
         );
 
       poolWallet = await SolanaPool.findOneAndUpdate(
@@ -199,8 +204,9 @@ export class WalletService {
       );
 
       if (!poolWallet)
-        throw new Error(
+        throw new AppError(
           "Solana pool allocation failed even after successful vault replenishment.",
+          404,
         );
     }
 

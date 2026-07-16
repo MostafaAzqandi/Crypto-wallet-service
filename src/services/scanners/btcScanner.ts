@@ -1,9 +1,6 @@
 import { redisClient } from "../../config/redis.js";
-import { Wallet } from "../../models/Wallet.js";
-import { Transaction } from "../../models/Transaction.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
-import { queueDepositWebhook } from "../queue/webhookQueue.js";
-import { randomUUID } from "crypto";
+import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 
 export class BtcScanner implements IBlockchainScanner {
@@ -160,8 +157,10 @@ export class BtcScanner implements IBlockchainScanner {
           // BTC JSON-RPC returns amounts directly in BTC (not Satoshis)
           const amount = vout.value.toString();
 
-          // Use output index vout.n as logIndex to allow multiple UTXO outputs to same user in one Tx
-          await this.ingest(
+          // Offload validation, creation, and webhook execution to DepositService
+          // We use output index vout.n as logIndex to allow multiple UTXO outputs to same user in one Tx
+          await DepositService.processDeposit(
+            this.blockchain,
             destinationAddress,
             txHash,
             amount,
@@ -170,46 +169,6 @@ export class BtcScanner implements IBlockchainScanner {
           );
         }
       }
-    }
-  }
-
-  private async ingest(
-    address: string,
-    txHash: string,
-    amount: string,
-    asset: string,
-    logIndex: number,
-  ): Promise<void> {
-    try {
-      const walletRecord = await Wallet.findOne({
-        address,
-        blockchain: this.blockchain,
-      });
-      if (!walletRecord) return;
-
-      await Transaction.create({
-        txHash,
-        address,
-        blockchain: this.blockchain,
-        amount,
-        userId: walletRecord.userId,
-        status: "detected",
-        asset,
-        logIndex,
-      });
-
-      await queueDepositWebhook({
-        eventId: randomUUID(),
-        userId: walletRecord.userId,
-        blockchain: this.blockchain,
-        address,
-        txHash,
-        logIndex,
-        amount,
-        asset,
-      });
-    } catch (e) {
-      // Squashed duplicates safely
     }
   }
 }

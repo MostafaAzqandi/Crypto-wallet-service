@@ -11,7 +11,7 @@ export interface ITransactionDocument extends Document {
   userId: string;
   status: TransactionStatus;
   asset: string;
-  blockNumber: number;
+  blockNumber?: number;
   createdAt: Date;
 }
 
@@ -26,7 +26,7 @@ const TransactionSchema = new Schema<ITransactionDocument>(
     userId: { type: String, required: true, index: true },
     status: { type: String, required: true, default: "detected" },
     asset: { type: String, required: true, uppercase: true },
-    blockNumber: { type: Number, required: true },
+    blockNumber: { type: Number },
   },
   { timestamps: true },
 );

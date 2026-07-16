@@ -1,10 +1,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { redisClient } from "../../config/redis.js";
-import { Wallet } from "../../models/Wallet.js";
-import { Transaction } from "../../models/Transaction.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
-import { queueDepositWebhook } from "../queue/webhookQueue.js";
-import { randomUUID } from "crypto";
+import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 
 export class SolanaScanner implements IBlockchainScanner {
@@ -14,7 +11,6 @@ export class SolanaScanner implements IBlockchainScanner {
   private hasError: boolean = false;
   private pollIntervalMs: number;
 
-  // Cache for dynamic token validation (Mint address mapping)
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
@@ -29,10 +25,7 @@ export class SolanaScanner implements IBlockchainScanner {
     this.hasError = false;
 
     try {
-      // 1. Load active configurations
       await this.syncSupportedTokens();
-
-      // 2. Start scanning loops
       this.loop();
     } catch (err) {
       console.error(
@@ -148,7 +141,15 @@ export class SolanaScanner implements IBlockchainScanner {
         const amount = (
           netChange / Math.pow(10, nativeConfig.decimals)
         ).toString();
-        await this.ingest(address, signature, amount, nativeConfig.symbol, 0);
+
+        await DepositService.processDeposit(
+          this.blockchain,
+          address,
+          signature,
+          amount,
+          nativeConfig.symbol,
+          0,
+        );
       }
     }
   }
@@ -183,7 +184,9 @@ export class SolanaScanner implements IBlockchainScanner {
           const amount = (
             Number(netChange) / Math.pow(10, tokenConfig.decimals)
           ).toString();
-          await this.ingest(
+
+          await DepositService.processDeposit(
+            this.blockchain,
             address,
             signature,
             amount,
@@ -192,46 +195,6 @@ export class SolanaScanner implements IBlockchainScanner {
           );
         }
       }
-    }
-  }
-
-  private async ingest(
-    address: string,
-    txHash: string,
-    amount: string,
-    asset: string,
-    logIndex: number,
-  ): Promise<void> {
-    try {
-      const walletRecord = await Wallet.findOne({
-        address,
-        blockchain: this.blockchain,
-      });
-      if (!walletRecord) return;
-
-      await Transaction.create({
-        txHash,
-        address,
-        blockchain: this.blockchain,
-        amount,
-        userId: walletRecord.userId,
-        status: "detected",
-        asset,
-        logIndex,
-      });
-
-      await queueDepositWebhook({
-        eventId: randomUUID(),
-        userId: walletRecord.userId,
-        blockchain: this.blockchain,
-        address,
-        txHash,
-        logIndex,
-        amount,
-        asset,
-      });
-    } catch (e) {
-      // Duplicates are squashed safely
     }
   }
 }

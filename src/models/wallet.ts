@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document } from "mongoose";
-import { Blockchain } from "../types/index.js";
+import { Blockchain, EVM_CHAINS } from "../types/index.js";
 
 export interface IWalletDocument extends Document {
   userId: string;
@@ -19,8 +19,8 @@ const WalletSchema = new Schema<IWalletDocument>(
       required: true,
       trim: true,
       set: function (val: string) {
-        const chain = this.blockchain || "";
-        if (chain === "ETHEREUM" || chain === "BSC") {
+        const chain = this.blockchain as Blockchain | undefined;
+        if (chain && EVM_CHAINS.includes(chain)) {
           return val.toLowerCase();
         }
         return val;
@@ -32,10 +32,10 @@ const WalletSchema = new Schema<IWalletDocument>(
   { timestamps: true },
 );
 
-// We need a unique constraint that supports both models:
-// 1. For normal chains: Address must be unique per blockchain.
-// 2. For TON (Memo strategy): The combination of Address + Memo must be unique per blockchain.
+// need a unique constraint that supports both models:
+// For normal chains: Address must be unique per blockchain.
+// For TON (Memo strategy): The combination of Address + Memo must be unique per blockchain.
 WalletSchema.index({ blockchain: 1, address: 1, memo: 1 }, { unique: true });
-WalletSchema.index({ userId: 1, blockchain: 1 });
+WalletSchema.index({ userId: 1, blockchain: 1 }, { unique: true });
 
 export const Wallet = mongoose.model<IWalletDocument>("Wallet", WalletSchema);

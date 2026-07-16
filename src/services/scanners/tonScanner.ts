@@ -1,9 +1,6 @@
 import { redisClient } from "../../config/redis.js";
-import { Wallet } from "../../models/Wallet.js";
-import { Transaction } from "../../models/Transaction.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
-import { queueDepositWebhook } from "../queue/webhookQueue.js";
-import { randomUUID } from "crypto";
+import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 
 export class TonScanner implements IBlockchainScanner {
@@ -28,10 +25,10 @@ export class TonScanner implements IBlockchainScanner {
     this.hasError = false;
 
     try {
-      // 1. Warm up supported asset configurations
+      // Warm up supported asset configurations
       await this.syncSupportedTokens();
 
-      // 2. Start checking transaction records
+      // Start checking transaction records
       this.loop();
     } catch (err) {
       console.error(
@@ -118,7 +115,16 @@ export class TonScanner implements IBlockchainScanner {
             const amount = (
               Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
             ).toString();
-            await this.ingest(address, txHash, amount, nativeConfig.symbol, 0);
+
+            // 2. Use the central DepositService for native TON ingest (blockNumber omitted safely)
+            await DepositService.processDeposit(
+              this.blockchain,
+              address,
+              txHash,
+              amount,
+              nativeConfig.symbol,
+              0,
+            );
           }
         }
       }
@@ -148,7 +154,10 @@ export class TonScanner implements IBlockchainScanner {
         const amount = (
           Number(msg.value) / Math.pow(10, tokenConfig.decimals)
         ).toString();
-        await this.ingest(
+
+        // 3. Use the central DepositService for Jetton token ingest
+        await DepositService.processDeposit(
+          this.blockchain,
           address,
           txHash,
           amount,
@@ -156,46 +165,6 @@ export class TonScanner implements IBlockchainScanner {
           msgIndex,
         );
       }
-    }
-  }
-
-  private async ingest(
-    address: string,
-    txHash: string,
-    amount: string,
-    asset: string,
-    logIndex: number,
-  ): Promise<void> {
-    try {
-      const walletRecord = await Wallet.findOne({
-        address,
-        blockchain: this.blockchain,
-      });
-      if (!walletRecord) return;
-
-      await Transaction.create({
-        txHash,
-        address,
-        blockchain: this.blockchain,
-        amount,
-        userId: walletRecord.userId,
-        status: "detected",
-        asset,
-        logIndex,
-      });
-
-      await queueDepositWebhook({
-        eventId: randomUUID(),
-        userId: walletRecord.userId,
-        blockchain: this.blockchain,
-        address,
-        txHash,
-        logIndex,
-        amount,
-        asset,
-      });
-    } catch (e) {
-      // Ignored for duplicates
     }
   }
 }

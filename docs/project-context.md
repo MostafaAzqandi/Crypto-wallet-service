@@ -1,68 +1,58 @@
-# Project Context: Institutional Crypto Wallet API Service
+# Project Context: Wallet Management Service
 
-## 1. Project Overview
+**Last updated:** 2026-07-15
+**Status:** Phase 1 — early implementation, not production-ready
+**Related docs:** [`requirements.md`](./requirements.md) · [`status.md`](./status.md) · [`architecture.md`](./architecture.md) · [`security.md`](./security.md) · [`api.md`](./api.md) · [`deployment.md`](./deployment.md) · [`roadmap.md`](./roadmap.md)
 
-- **Type:** Training project built with commercial/B2B SaaS viability in mind (designed to be sold to cryptocurrency exchanges or fintech platforms).
-- **Core Product:** An independent, stateless, event-driven cryptocurrency wallet microservice that integrates seamlessly with an exchange main backend via internal REST APIs, Webhooks, and high-speed memory structures.
-- **Tech Stack:** Node.js, TypeScript, ES Modules (`import/export`), Express.js, MongoDB (Mongoose), and Redis.
-
----
-
-## 2. Architecture & Security Framework
-
-- **Security Boundary:** The Wallet API Service is _strictly public-key only_. It does not store or touch seed phrases or private keys.
-- **The Vault Pattern:** Key pair generation, transaction signing, and seed storage are entirely offloaded to an isolated, secure, and whitelisted internal Transaction Signer / Vault tier.
-- **Access Control:** All API surfaces are designed to be IP-whitelisted, rate-limited, and authenticated via internal tokens/HMAC signatures.
-- **Idempotency Engine:** Built to prevent duplicate transaction processing or double-crediting at the database and application levels using compound unique indexes and Redis locks.
+This file is the single entry point for understanding what this project is, why it exists, and where it currently stands. Read this first; the other files in `docs/` go deeper on each topic.
 
 ---
 
-## 3. Network & Derivation Strategy (Phase 1)
+## 1. What this project is
 
-The service handles dynamic address allocation across multiple blockchain curves:
+An **independent Wallet Management Service** that connects to an existing exchange backend (Node.js) via internal APIs and webhooks. It is a non-custodial, public-key-only microservice: it generates deposit addresses, watches blockchains for incoming funds, and notifies the exchange backend when deposits are detected/confirmed. It never holds or touches private keys or seed phrases — signing is delegated to a separate, isolated Vault/signing service.
 
-| Blockchain   | Asset Type          | Derivation Strategy                 | Implementation Detail                                                                                                     |
-| :----------- | :------------------ | :---------------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
-| **Bitcoin**  | BTC (Native SegWit) | Hierarchical Deterministic ($xPub$) | BIP84 standard (`bc1...` addresses). Uses `bitcoinjs-lib` and `bip32`.                                                    |
-| **Ethereum** | ETH & ERC20 (USDT)  | Hierarchical Deterministic ($xPub$) | BIP44 standard ($m/44'/60'/0'/0$). Uses `ethers`.                                                                         |
-| **BSC**      | BNB & BEP20         | Hierarchical Deterministic ($xPub$) | Shares exact derivation curve and path with Ethereum.                                                                     |
-| **TRON**     | TRX & TRC20 (USDT)  | Hierarchical Deterministic ($xPub$) | Derived via EVM math, then converted via `TronWeb` base58 encoding.                                                       |
-| **Solana**   | SOL & SPL Tokens    | Pre-Generated Pool Allocation       | Ed25519 curve constraint. Vault pre-seeds a `SolanaPool` database collection; API claims keys atomically.                 |
-| **TON**      | TON & Jettons       | Master Wallet + Memo ID             | Shared central corporate wallet. Users are uniquely identified via a numeric metadata Memo tag ($100000 + \text{index}$). |
+**Tech stack:** Node.js, TypeScript (ES Modules), Express 5, MongoDB (Mongoose), Redis, BullMQ.
 
----
+## 2. Business requirements (target scope)
 
-## 4. Database & Cache Layout (MongoDB + Redis)
+The full requirements this project is being built against are captured verbatim in [`requirements.md`](./requirements.md). In short:
 
-### MongoDB Models (`/src/models`)
+- One deposit address per user, per supported blockchain, derived from HD wallets (xPub-only, no private keys).
+- Detect deposits, wait for sufficient confirmations, prevent duplicate processing, and notify the exchange backend.
+- Periodically sweep user deposit addresses into a centralized hot wallet.
+- Strict security posture: API auth + IP whitelisting + rate limiting on every endpoint, encrypted secrets, no keys/secrets in Git or logs, idempotent transaction processing, queue-based processing with retries.
+- Supported networks (Phase 1): TRON/TRC20 (USDT), TRX, Ethereum/ERC20, BSC/BEP20, Bitcoin, TON, Solana.
+- Deliverables include full API documentation and deployment instructions (this `docs/` folder is the start of that).
 
-- **`Wallet.ts`:** Maps `userId` and `blockchain` to a derived address and its respective `derivationIndex`. Features a unique compound index on `{ userId: 1, blockchain: 1 }`.
-- **`SolanaPool.ts`:** Manages pre-generated independent Solana public addresses, tracking assignment state via `isAllocated` and `assignedToUser`.
-- **`Transaction.ts`:** Logs detected deposits. Guarded against double-crediting using a compound unique index on `{ txHash: 1, address: 1 }` (allowing multi-output UTXO chains like Bitcoin).
+## 3. Current implementation stage (summary)
 
-### Redis Cache Blueprint (`/src/config/redis.ts`)
+The codebase already implements the *shape* of this system correctly — the vault pattern, per-chain derivation strategies, a Redis-backed hot-path address cache, and an idempotent BullMQ webhook pipeline — but several requirements above are **not yet met**. A full gap analysis lives in [`status.md`](./status.md); the highlights:
 
-Powering up the high-speed background blockchain scanner using RAM lookups to bypass MongoDB I/O bottlenecks:
+**Implemented and working:**
+- `POST /deposit-address` — issues or returns a deposit address per `{userId, blockchain}`, with correct per-chain derivation logic (BIP84 for BTC, BIP44 for EVM/BSC, EVM-math + Base58 for TRON, pre-generated pool for Solana, shared master wallet + memo for TON).
+- Background scanners for 5 of 6 chains (BTC, ETH, BSC, TRON, Solana, TON — all six exist, but see gaps below) that detect deposits and write `Transaction` records.
+- An idempotent, HMAC-signed, retried webhook pipeline (BullMQ) that notifies the exchange backend of detected deposits.
+- API-key + IP-allowlist + rate-limiting middleware on the one existing endpoint.
+- Basic centralized error handling and a `/health` endpoint reporting per-chain scanner status.
 
-- `scanner:addresses:{chain}` (Set) -> Active user deposit addresses stored in lowercase for $O(1)$ block hit-testing.
-- `scanner:whitelist:{chain}` (Set) -> Contract addresses of officially supported tokens (e.g., USDT) to auto-drop spam.
-- `scanner:last_block:{chain}` (String) -> Persisted cursor marking the last successfully parsed block number.
-- `tx:processing:{txHash}` (String + TTL) -> Fast distributed locking mechanism to prevent worker race conditions.
+**Not yet implemented (open gaps against the requirements above):**
+- **No confirmation-depth tracking.** Deposits are recorded as "detected" the instant they're seen; nothing waits for N confirmations or handles reorgs before treating a deposit as final.
+- **No sweeping.** The sweeper module exists as a file but has no logic in it yet — funds are never moved from user deposit addresses to a hot wallet.
+- **No read API.** There's no endpoint to list a user's addresses/transactions or check deposit status — only the one write-oriented "get or create address" endpoint exists.
+- **Two known bugs** that undermine the "prevent duplicate processing" and "no lost deposits" requirements: the database uniqueness constraint that should guarantee one address per `{user, chain}` isn't actually enforced, and two of the six scanners are currently failing to persist detected transactions due to a schema mismatch. See `status.md` for details.
+- **No cursor persistence for scanners** — a service restart currently causes scanners to silently skip whatever blocks occurred during downtime, which works against the "comprehensive logs" and "no missed deposits" intent of the requirements.
+- **No deployment documentation or environment-variable validation** existed before this `docs/` folder — see `deployment.md`, now added.
 
----
+## 4. How to use this docs folder
 
-## 5. Current Implementation Progress
+- Start with this file for orientation.
+- `requirements.md` — the source-of-truth spec (unmodified from what was provided).
+- `status.md` — requirement-by-requirement gap analysis against the current codebase.
+- `architecture.md` — how the system is put together today (components, data flow, data models).
+- `security.md` — the security requirements checklist and current compliance state.
+- `api.md` — current and planned API/webhook documentation.
+- `deployment.md` — how to configure and run the service.
+- `roadmap.md` — the phased plan to close the gaps in `status.md`, in priority order.
 
-- **`src/server.ts`:** Sequential data-layer bootstrap server for runtime testing.
-- **`src/config/`:** Database initialization files for Mongoose and native Redis clients.
-- **`src/services/addressService.ts`:** Cryptographic mathematical utility parsing $xPub$ tracks for BTC, EVM, TRON, and configuration maps for TON/Solana.
-- **`src/services/walletService.ts`:** Core business engine utilizing atomic Redis `.incr()` indexes for concurrency protection, explicit pool routing for Solana, and write-through mapping directly into the live Redis scanner cache sets.
-- **`.env`:** Highly clean configuration structure using explicitly isolated public roots, internal application tokens, and local infrastructure connection string values.
-
----
-
-## 6. Pending Design Tasks / Next Steps
-
-1. **Blockchain Monitoring Workers:** Writing the loop systems to parse node blocks, cross-reference the Redis address sets, track blocks confirmations, and mark finality.
-2. **Webhook & Resiliency Layers:** Creating a queueing machine (e.g., BullMQ) with an exponential backoff retry network to reliably notify the main exchange platform engine.
-3. **The Sweeper Engine:** Structuring the out-of-gas fallback provisioning scripts and transaction unsigned builder blocks destined for the secure signing vault.
+This folder is meant to be kept current as the project evolves — when a gap in `status.md` is closed, update that file (and `api.md`/`architecture.md` if the change is user- or integrator-facing) in the same change.

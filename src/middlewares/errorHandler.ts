@@ -1,41 +1,50 @@
-import { Request, Response, NextFunction } from 'express';
-import { AppError } from '../utils/AppError.js';
+import { Request, Response, NextFunction } from "express";
+import { AppError } from "../utils/AppError.js";
+import { logger } from "../config/logger.js";
 
+// Express 5 auto-forwards rejected promises/thrown errors to this handler; no catchAsync wrapper needed on route handlers
 export const globalErrorHandler = (
-  err: any,
+  err: unknown,
   req: Request,
   res: Response,
-  next: NextFunction
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  next: NextFunction,
 ): void => {
-  // Fallback defaults if the error isn't an explicit AppError instance
-  const statusCode = err.statusCode || 500;
-  const message = err.message || 'Internal Server Error';
+  const isAppError = err instanceof AppError;
+  const statusCode = isAppError ? err.statusCode : 500;
+  const message = err instanceof Error ? err.message : "Internal Server Error";
 
-  // 1. Development Environment Error Logging (Highly verbose)
-  if (process.env.NODE_ENV === 'development') {
-    console.error('❌ ERROR TRACE:', err);
+  const logContext = {
+    err,
+    method: req.method,
+    path: req.path,
+    statusCode,
+  };
+
+  if (process.env.NODE_ENV === "development") {
+    logger.error(logContext, "Request failed");
     res.status(statusCode).json({
-      status: 'fail',
-      message: message,
-      stack: err.stack,
-      error: err
+      status: "fail",
+      message,
+      stack: err instanceof Error ? err.stack : undefined,
     });
     return;
   }
 
-  // 2. Production Environment Response Layout (Secure and obfuscated)
-  if (err.isOperational) {
+  if (isAppError && err.isOperational) {
     // Expected client/business logic error (e.g., "Wallet already exists")
+    logger.warn(logContext, "Operational error");
     res.status(statusCode).json({
-      status: 'fail',
-      message: message
+      status: "fail",
+      message,
     });
   } else {
-    // Critical systemic error or programming bug (don't leak database traces to users)
-    console.error('🔥 CRITICAL SYSTEM FAILURE:', err);
+    // Critical systemic error or programming bug (don't leak internals to users)
+    logger.error(logContext, "Critical system failure");
     res.status(500).json({
-      status: 'error',
-      message: 'A critical backend event occurred. System administrators have been notified.'
+      status: "error",
+      message:
+        "A critical backend event occurred. System administrators have been notified.",
     });
   }
 };

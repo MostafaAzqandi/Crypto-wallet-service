@@ -4,6 +4,7 @@ import { TronWeb } from "tronweb";
 import BIP32Factory from "bip32";
 import * as ecc from "tiny-secp256k1";
 import { SolanaPool } from "../models/SolanaPool.js";
+import { AppError } from "../utils/AppError.js";
 
 const bip32 = BIP32Factory(ecc);
 
@@ -43,7 +44,7 @@ export class AddressService {
    * Math: Secp256k1 Elliptic Curve unhardened public derivation.
    */
   public static generateEVMAddress(xpub: string, index: number): string {
-    if (!xpub) throw new Error("EVM_XPUB configuration is missing");
+    if (!xpub) throw new AppError("EVM_XPUB configuration is missing", 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
     const hdNode = ethers.HDNodeWallet.fromExtendedKey(sanitizedXpub);
@@ -57,7 +58,7 @@ export class AddressService {
    * Uses identical public key derivation as Ethereum but encodes in Base58 Check format.
    */
   public static generateTronAddress(xpub: string, index: number): string {
-    if (!xpub) throw new Error("TRON_XPUB configuration is missing");
+    if (!xpub) throw new AppError("TRON_XPUB configuration is missing", 500);
 
     // Step 1: Derive EVM address safely
     const evmAddress = this.generateEVMAddress(xpub, index);
@@ -74,7 +75,7 @@ export class AddressService {
    * Safely converts zpub/ypub headers first to bypass bip32 limitation.
    */
   public static generateBitcoinAddress(xpub: string, index: number): string {
-    if (!xpub) throw new Error("BTC_XPUB configuration is missing");
+    if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
     const node = bip32.fromBase58(sanitizedXpub);
@@ -85,7 +86,7 @@ export class AddressService {
       network: bitcoin.networks.bitcoin,
     });
 
-    if (!address) throw new Error("Bitcoin address derivation failed");
+    if (!address) throw new AppError("Bitcoin address derivation failed", 503);
     return address;
   }
 
@@ -108,8 +109,9 @@ export class AddressService {
     );
 
     if (!poolWallet) {
-      throw new Error(
+      throw new AppError(
         "No available Solana deposit addresses left in the pool. Alerts triggered.",
+        503,
       );
     }
 
@@ -125,7 +127,7 @@ export class AddressService {
     index: number,
   ): { address: string; memo: string } {
     if (!rootTonAddress)
-      throw new Error("TON_MASTER_ADDRESS configuration is missing");
+      throw new AppError("TON_MASTER_ADDRESS configuration is missing", 500);
 
     // Dynamic, collision-safe offset to ensure user memos never look like low index numbers
     const memo = (100000 + index).toString();

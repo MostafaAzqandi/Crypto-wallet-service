@@ -1,9 +1,6 @@
 import { redisClient } from "../../config/redis.js";
-import { Wallet } from "../../models/Wallet.js";
-import { Transaction } from "../../models/Transaction.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
-import { queueDepositWebhook } from "../queue/webhookQueue.js";
-import { randomUUID } from "crypto";
+import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import crypto from "crypto";
 import bs58 from "bs58";
@@ -29,10 +26,10 @@ export class TronScanner implements IBlockchainScanner {
     this.hasError = false;
 
     try {
-      // 1. Warm up supported tokens for TRON from the database
+      // Warm up supported tokens for TRON from the database
       await this.syncSupportedTokens();
 
-      // 2. Fetch current block height
+      // Fetch current block height
       this.currentBlock = await this.getLatestBlockNumber();
 
       // Kick off processing loop safely in the background
@@ -137,7 +134,7 @@ export class TronScanner implements IBlockchainScanner {
     const contractType = contract.type;
     const value = contract.parameter?.value;
 
-    // 1. Native TRX Transfers
+    // Native TRX Transfers
     if (contractType === "TransferContract") {
       try {
         const toAddressBase58 = this.convertHexToBase58(value.to_address);
@@ -157,7 +154,10 @@ export class TronScanner implements IBlockchainScanner {
             const amount = (
               Number(value.amount) / Math.pow(10, nativeConfig.decimals)
             ).toString();
-            await this.ingest(
+
+            // Route native TRX straight to the unified processor layer
+            await DepositService.processDeposit(
+              this.blockchain,
               toAddressBase58,
               txID,
               amount,
@@ -174,7 +174,7 @@ export class TronScanner implements IBlockchainScanner {
       }
     }
 
-    // 2. Smart Contract Calls (TRC20 Tokens)
+    // Smart Contract Calls (TRC20 Tokens)
     if (contractType === "TriggerSmartContract") {
       try {
         const contractAddress = this.convertHexToBase58(value.contract_address);
@@ -201,7 +201,9 @@ export class TronScanner implements IBlockchainScanner {
               rawAmount / Math.pow(10, tokenConfig.decimals)
             ).toString();
 
-            await this.ingest(
+            // Route TRC20 transfer parameter details to the unified processor layer
+            await DepositService.processDeposit(
+              this.blockchain,
               targetAddressBase58,
               txID,
               amount,
@@ -229,45 +231,5 @@ export class TronScanner implements IBlockchainScanner {
     const checksum = hash2.subarray(0, 4);
     const payload = Buffer.concat([buffer, checksum]);
     return bs58.encode(payload);
-  }
-
-  private async ingest(
-    address: string,
-    txHash: string,
-    amount: string,
-    asset: string,
-    logIndex: number,
-  ): Promise<void> {
-    try {
-      const walletRecord = await Wallet.findOne({
-        address,
-        blockchain: this.blockchain,
-      });
-      if (!walletRecord) return;
-
-      await Transaction.create({
-        txHash,
-        address,
-        blockchain: this.blockchain,
-        amount,
-        userId: walletRecord.userId,
-        status: "detected",
-        asset,
-        logIndex,
-      });
-
-      await queueDepositWebhook({
-        eventId: randomUUID(),
-        userId: walletRecord.userId,
-        blockchain: this.blockchain,
-        address,
-        txHash,
-        logIndex,
-        amount,
-        asset,
-      });
-    } catch (e) {
-      // Duplicates squashed automatically
-    }
   }
 }
