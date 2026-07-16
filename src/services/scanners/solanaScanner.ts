@@ -3,6 +3,7 @@ import { redisClient } from "../../config/redis.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
 
 export class SolanaScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "SOLANA";
@@ -28,10 +29,7 @@ export class SolanaScanner implements IBlockchainScanner {
       await this.syncSupportedTokens();
       this.loop();
     } catch (err) {
-      console.error(
-        `[SOLANA SCANNER] Failed to initialize startup sequence:`,
-        err,
-      );
+      logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
       throw err;
@@ -78,7 +76,10 @@ export class SolanaScanner implements IBlockchainScanner {
         this.hasError = false;
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
-        console.error(`[SOLANA SCANNER] Sweeper loop error encountered:`, err);
+        logger.error(
+          { err, blockchain: "SOLANA" },
+          "Scanner error processing block",
+        );
         this.hasError = true;
         await new Promise((r) => setTimeout(r, 10000));
       }

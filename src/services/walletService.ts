@@ -4,6 +4,7 @@ import { AddressService } from "./addressService.js";
 import { redisClient } from "../config/redis.js";
 import { Blockchain } from "../types/index.js"; // Importing your centralized type!
 import { AppError } from "../utils/AppError.js";
+import { logger } from "../config/logger.js";
 
 export class WalletService {
   /**
@@ -171,8 +172,7 @@ export class WalletService {
     );
 
     if (!poolWallet) {
-      console.warn("Solana pool empty! Triggering auto-replenish...");
-
+      logger.warn("Solana pool empty! Triggering auto-replenish...")
       const response = await fetch(
         `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
         {

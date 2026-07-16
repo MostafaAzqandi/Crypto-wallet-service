@@ -3,6 +3,7 @@ import { redisClient } from "../../config/redis.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
+import { logger } from "../../config/logger.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 
@@ -37,9 +38,9 @@ export class EvmScanner implements IBlockchainScanner {
       // Kick off processing loop in background
       this.loop();
     } catch (err) {
-      console.error(
-        `[${this.blockchain} SCANNER] Failed to initialize startup sequence:`,
-        err,
+      logger.error(
+        { err, blockchain: this.blockchain },
+        "initialize startup sequence failed",
       );
       this.isRunning = false;
       this.hasError = true;
@@ -101,9 +102,9 @@ export class EvmScanner implements IBlockchainScanner {
         this.currentBlock++;
         this.hasError = false;
       } catch (err) {
-        console.error(
-          `[${this.blockchain} SCANNER] Error on block #${this.currentBlock}:`,
-          err,
+        logger.error(
+          { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
+          "Scanner error processing block",
         );
         this.hasError = true;
         await new Promise((r) => setTimeout(r, 5000));

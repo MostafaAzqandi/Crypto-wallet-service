@@ -2,6 +2,8 @@ import { redisClient } from "../../config/redis.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
+import { AppError } from "../../utils/AppError.js";
 
 export class BtcScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "BITCOIN";
@@ -29,10 +31,7 @@ export class BtcScanner implements IBlockchainScanner {
       // Run background task thread
       this.loop();
     } catch (err) {
-      console.error(
-        `[BITCOIN SCANNER] Failed to initialize startup sequence:`,
-        err,
-      );
+      logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
       throw err;
@@ -66,7 +65,7 @@ export class BtcScanner implements IBlockchainScanner {
     });
     const data: any = await res.json();
     if (data.error)
-      throw new Error(`BTC RPC error: ${JSON.stringify(data.error)}`);
+      throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
     return data.result;
   }
 
@@ -122,9 +121,9 @@ export class BtcScanner implements IBlockchainScanner {
         this.currentBlock++;
         this.hasError = false;
       } catch (err) {
-        console.error(
-          `[BITCOIN SCANNER] Error on block #${this.currentBlock}:`,
-          err,
+        logger.error(
+          { err, blockchain: "BITCOIN", blockNumber: this.currentBlock },
+          "Scanner error processing block",
         );
         this.hasError = true;
         await new Promise((r) => setTimeout(r, 10000));

@@ -5,6 +5,7 @@ dotenv.config();
 import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
+import { logger } from "./config/logger.js";
 
 // Scanner Imports
 import { EvmScanner } from "./services/scanners/evmScanner.js";
@@ -44,7 +45,7 @@ app.get("/health", (req: Request, res: Response) => {
 const seedRedisAddressCache = async (): Promise<void> => {
   // Logic to fetch all wallet addresses from Mongo and populate Redis sets
   // e.g., redisClient.sAdd(`scanner:addresses:${chain}`, address)
-  console.log("📂 Redis address cache seeding complete.");
+  logger.info("Redis address cache seeding complete");
 };
 
 const startServer = async (): Promise<void> => {
@@ -52,7 +53,7 @@ const startServer = async (): Promise<void> => {
     // 1. Initialize Infrastructure
     await connectDatabase();
     await connectRedis();
-    console.log("🔗 Data layers initialized successfully.");
+    logger.info("Data layers initialized successfully");
 
     // 2. Seed cache before starting scanners
     await seedRedisAddressCache();
@@ -72,24 +73,24 @@ const startServer = async (): Promise<void> => {
         scanner
           .start()
           .catch((err) =>
-            console.error(`❌ ${scanner.blockchain} Scanner crash:`, err),
+            logger.error({ err, blockchain: scanner.blockchain }, "Scanner crashed"),
           );
       }
-      console.log(
-        `🔎 All ${scanners.length} blockchain background scanners initiated.`,
+      logger.info(
+        { scannerCount: scanners.length },
+        "All blockchain background scanners initiated",
       );
     }
 
     // 4. Start HTTP Server
     app.listen(PORT, () => {
-      console.log(
-        `🚀 Wallet Server running on http://localhost:${PORT} in ${
-          process.env.NODE_ENV
-        } mode.`,
+      logger.info(
+        { port: PORT, env: process.env.NODE_ENV },
+        "Wallet server running",
       );
     });
   } catch (error) {
-    console.error(`💥 Bootstrap failure during startup sequence: ${error}`);
+    logger.fatal({ err: error }, "Bootstrap failure during startup sequence");
     process.exit(1);
   }
 };

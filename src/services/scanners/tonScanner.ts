@@ -2,6 +2,7 @@ import { redisClient } from "../../config/redis.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
@@ -31,10 +32,7 @@ export class TonScanner implements IBlockchainScanner {
       // Start checking transaction records
       this.loop();
     } catch (err) {
-      console.error(
-        `[TON SCANNER] Failed to initialize startup sequence:`,
-        err,
-      );
+      logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
       throw err;
@@ -82,9 +80,9 @@ export class TonScanner implements IBlockchainScanner {
         this.hasError = false; // Reset error flag on a completely successful sweep pass
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
-        console.error(
-          `[TON SCANNER] Sweeper loop encountered processing error:`,
-          err,
+        logger.error(
+          { err, blockchain: "TON" },
+          "Scanner error processing block",
         );
         this.hasError = true;
         await new Promise((r) => setTimeout(r, 10000));

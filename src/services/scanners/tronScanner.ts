@@ -4,6 +4,7 @@ import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import crypto from "crypto";
 import bs58 from "bs58";
+import { logger } from "../../config/logger.js";
 
 export class TronScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TRON";
@@ -35,10 +36,7 @@ export class TronScanner implements IBlockchainScanner {
       // Kick off processing loop safely in the background
       this.loop();
     } catch (err) {
-      console.error(
-        `[TRON SCANNER] Failed to initialize startup sequence:`,
-        err,
-      );
+      logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
       throw err;
@@ -117,6 +115,10 @@ export class TronScanner implements IBlockchainScanner {
           `[TRON SCANNER] Error on block #${this.currentBlock}:`,
           err,
         );
+        logger.error(
+          { err, blockchain: "TRON", blockNumber: this.currentBlock },
+          "Scanner error processing block",
+        );
         this.hasError = true;
         await new Promise((r) => setTimeout(r, 5000));
       }
@@ -166,11 +168,8 @@ export class TronScanner implements IBlockchainScanner {
             );
           }
         }
-      } catch (e) {
-        console.error(
-          `[TRON SCANNER] Failed TRX processing for tx ${txID}:`,
-          e,
-        );
+      } catch (err) {
+        logger.error({ err, tx: txID }, "Failed TRX processing");
       }
     }
 
@@ -212,10 +211,10 @@ export class TronScanner implements IBlockchainScanner {
             );
           }
         }
-      } catch (e) {
-        console.error(
-          `[TRON SCANNER] Failed TRC20 processing for tx ${txID}:`,
-          e,
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "TRON", blockNumber: this.currentBlock },
+          "Scanner error processing block",
         );
       }
     }

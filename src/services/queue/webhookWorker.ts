@@ -1,6 +1,8 @@
 import { Worker, Job } from "bullmq";
 import { IWebhookPayload } from "../../types/index.js";
 import crypto from "crypto";
+import { AppError } from "../../utils/AppError.js";
+import { logger } from "../../config/logger.js";
 
 const bullMqWorkerConnectionOptions = {
   host: process.env.REDIS_HOST || "127.0.0.1",
@@ -43,11 +45,16 @@ const webhookWorker = new Worker<IWebhookPayload>(
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        throw new Error(
-          `Target returned non-2xx status code: ${response.status}`,
+        throw new AppError(
+          `Target returned non-2xx status code`, response.status
         );
       }
-    } catch (error: any) {
+
+      logger.info(
+        { eventId: data.eventId, jobId: job.id, attempt: job.attemptsMade + 1 },
+        "webhook delivered",
+      );
+    } catch (error) {
       clearTimeout(timeoutId);
       throw error;
     }
@@ -59,7 +66,13 @@ const webhookWorker = new Worker<IWebhookPayload>(
 );
 
 webhookWorker.on("failed", (job, err) => {
-  console.error(
-    `[Webhook Worker] Job ${job?.id} failed definitively: ${err.message}`,
+  logger.error(
+    {
+      err,
+      jobId: job?.id,
+      eventId: job?.data?.eventId,
+      attemptsMade: job?.attemptsMade,
+    },
+    "Webhook delivery failed definitively",
   );
 });
