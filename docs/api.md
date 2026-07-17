@@ -88,9 +88,11 @@ X-Event-Id: <uuid>
   "txHash": "0x...",
   "logIndex": 0,
   "amount": "12.5",
-  "asset": "USDT"
+  "asset": "USDT",
+  "blockNumber": 12345
 }
 ```
+> `blockNumber` is absent for account-polling chains (Solana, TON), which don't have an equivalent concept. Consumers should treat this field as optional.
 
 **Verification:** the exchange backend should recompute `HMAC-SHA256(rawBody, WEBHOOK_SECRET)` and compare it to `X-Wallet-Signature` (constant-time comparison) before trusting the payload. Verify against the *raw* request body bytes, not a re-serialized version, since JSON key ordering isn't guaranteed to round-trip identically.
 

@@ -10,5 +10,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*", "src/test-crypto.ts"]
+  "include": ["src/**/*", "src/test-crypto.ts", "test/shitscript.js", "test/webhook-receiver.js"]
 }

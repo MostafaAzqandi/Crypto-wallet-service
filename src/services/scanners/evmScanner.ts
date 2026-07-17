@@ -137,6 +137,7 @@ export class EvmScanner implements IBlockchainScanner {
       ethers.formatEther(tx.value),
       symbol,
       0, // Native transactions have no logIndex (0 default)
+      tx.blockNumber ?? this.currentBlock,
     );
   }
 

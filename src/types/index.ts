@@ -43,6 +43,7 @@ export interface IWebhookPayload {
   logIndex: number; // Defaults to 0 for native coins (BTC/ETH), but matches the event index for tokens (USDT)
   amount: string;
   asset: string; // Keeps it flexible for future tokens
+  blockNumber?: number; // undefined for account-polling chains (Solana, TON)
 }
 
 /**

@@ -15,6 +15,8 @@ import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
 
+import "./services/queue/webhookWorker.js";
+
 const PORT: number = Number(process.env.PORT) || 5000;
 const app = express();
 
@@ -60,20 +62,40 @@ const startServer = async (): Promise<void> => {
 
     // 3. Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {
-      scanners = [
-        new EvmScanner(process.env.ETH_RPC_URL!, "ETHEREUM"),
-        new EvmScanner(process.env.BSC_RPC_URL!, "BSC"),
-        new SolanaScanner(process.env.SOLANA_RPC_URL!),
-        new TonScanner(process.env.TON_RPC_URL!),
-        new BtcScanner(process.env.BTC_RPC_URL!),
-        new TronScanner(process.env.TRON_RPC_URL!),
-      ];
+      scanners = [];
+      scanners = [];
 
+      if (process.env.ETH_RPC_URL) {
+        scanners.push(new EvmScanner(process.env.ETH_RPC_URL, "ETHEREUM"));
+      }
+      if (process.env.BSC_RPC_URL) {
+        scanners.push(new EvmScanner(process.env.BSC_RPC_URL, "BSC"));
+      }
+      if (process.env.SOLANA_RPC_URL) {
+        scanners.push(new SolanaScanner(process.env.SOLANA_RPC_URL));
+      }
+      if (process.env.TON_RPC_URL) {
+        scanners.push(new TonScanner(process.env.TON_RPC_URL));
+      }
+      if (process.env.BTC_RPC_URL) {
+        scanners.push(new BtcScanner(process.env.BTC_RPC_URL));
+      }
+      if (process.env.TRON_RPC_URL) {
+        scanners.push(new TronScanner(process.env.TRON_RPC_URL));
+      }
+
+      logger.info(
+        { enabledChains: scanners.map((s) => s.blockchain) },
+        "Scanners configured",
+      );
       for (const scanner of scanners) {
         scanner
           .start()
           .catch((err) =>
-            logger.error({ err, blockchain: scanner.blockchain }, "Scanner crashed"),
+            logger.error(
+              { err, blockchain: scanner.blockchain },
+              "Scanner crashed",
+            ),
           );
       }
       logger.info(

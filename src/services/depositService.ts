@@ -70,6 +70,7 @@ export class DepositService {
         logIndex,
         amount,
         asset,
+        ...(blockNumber !== undefined && { blockNumber }),
       });
 
       logger.info(
