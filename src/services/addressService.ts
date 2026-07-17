@@ -44,7 +44,7 @@ export class AddressService {
    * Math: Secp256k1 Elliptic Curve unhardened public derivation.
    */
   public static generateEVMAddress(xpub: string, index: number): string {
-    if (!xpub) throw new AppError("EVM_XPUB configuration is missing", 500);
+    if (!xpub) throw new AppError(`ETHEREUM/BSC_XPUB configuration is missing`, 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
     const hdNode = ethers.HDNodeWallet.fromExtendedKey(sanitizedXpub);
@@ -78,12 +78,12 @@ export class AddressService {
     if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
-    const node = bip32.fromBase58(sanitizedXpub);
+    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.regtest);
     const child = node.derive(0).derive(index);
 
     const { address } = bitcoin.payments.p2wpkh({
       pubkey: child.publicKey,
-      network: bitcoin.networks.bitcoin,
+      network: bitcoin.networks.regtest,
     });
 
     if (!address) throw new AppError("Bitcoin address derivation failed", 503);

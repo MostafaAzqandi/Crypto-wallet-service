@@ -111,10 +111,6 @@ export class TronScanner implements IBlockchainScanner {
         this.currentBlock++;
         this.hasError = false;
       } catch (err) {
-        console.error(
-          `[TRON SCANNER] Error on block #${this.currentBlock}:`,
-          err,
-        );
         logger.error(
           { err, blockchain: "TRON", blockNumber: this.currentBlock },
           "Scanner error processing block",

@@ -55,7 +55,11 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlockCount(): Promise<number> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization:
+          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
+      },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -72,7 +76,11 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlockHash(height: number): Promise<string> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization:
+          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
+      },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -87,7 +95,11 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlock(hash: string): Promise<any> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization:
+          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
+      },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -165,6 +177,7 @@ export class BtcScanner implements IBlockchainScanner {
             amount,
             nativeConfig.symbol,
             vout.n,
+            tx.blockNumber ?? this.currentBlock,
           );
         }
       }
