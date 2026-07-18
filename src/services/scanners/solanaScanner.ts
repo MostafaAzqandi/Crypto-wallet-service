@@ -27,6 +27,7 @@ export class SolanaScanner implements IBlockchainScanner {
 
     try {
       await this.syncSupportedTokens();
+      logger.info({ blockchain: this.blockchain }, "Scanner starting");
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");

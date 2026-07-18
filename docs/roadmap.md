@@ -9,7 +9,7 @@ Phased plan to take the service from its current state to full compliance with [
 3. ~~Stop silently swallowing all errors during deposit ingestion~~ — done: `DepositService` now logs via Pino (`err` field) and re-throws anything that isn't the expected duplicate-key (11000) error, instead of swallowing everything. *(Verify each scanner's call site catches this re-thrown error and logs-and-continues rather than letting an unhandled rejection kill the polling loop.)*
 ## Phase 1 — Reliability of the deposit pipeline
 
-4. Persist scanner block cursors (Redis or Mongo) so restarts resume where they left off instead of skipping downtime.
+4. ~~Persist scanner block cursors~~ — done. Block-based cursors (`CursorStore.load`/`save`) implemented for BTC/ETH/BSC/TRON. TON now uses a per-address logical-time cursor (`loadAddressCursor`/`saveAddressCursor`) matching Solana's pre-existing per-address signature cursor. All five active scanners survive a restart without skipping activity.
 5. Implement Redis address-cache backfill on boot from MongoDB, so a cache loss doesn't silently blind the scanners to existing users.
 6. Implement confirmation-depth tracking per chain, advancing transactions from `detected` → `confirmed` only after the configured number of confirmations, with basic reorg awareness.
 7. Add input validation (Zod/Joi) to the deposit-address endpoint.
@@ -20,8 +20,9 @@ Phased plan to take the service from its current state to full compliance with [
 9. Add the read API: list a user's addresses, list/paginate a user's transactions, look up a transaction by hash/id.
 10. Add a webhook-replay endpoint for operational recovery.
 11. Normalize the deposit-address response shape (TON currently returns a different shape than other chains).
-12. Add an `AssetConfig` management surface (authenticated CRUD) so supported assets don't require direct database writes.
+12. Add an `AssetConfig` management surface (authenticated CRUD) so supported assets don't require direct database writes. *(Partially mitigated: a repeatable seed script now exists for known assets, but there's still no way to add/update an asset without editing and re-running code — this item is about a runtime-manageable surface, which is still open.)*
 13. Send the "confirmed" notification as its own webhook event (or status field), distinct from "detected."
+13a. Reclaim orphaned `SolanaPool` rows — a row can end up permanently `isAllocated: true` with no corresponding `Wallet` document if two concurrent first-time Solana requests race (see `status.md`, bug #4's follow-up). Low priority (leaks pool capacity slowly, doesn't cause incorrect behavior for users), but worth a periodic cleanup job or a fix at allocation time eventually.
 
 ## Phase 3 — Security & operational hardening
 

@@ -1,6 +1,6 @@
 import { Schema, model, Document } from "mongoose";
 
-export interface ISolanaPool extends Document {
+export interface ISolanaPoolDocument extends Document {
   address: string;
   derivationIndex: number;
   isAllocated: boolean;
@@ -8,7 +8,7 @@ export interface ISolanaPool extends Document {
   allocatedAt: Date | null;
 }
 
-const SolanaPoolSchema = new Schema<ISolanaPool>({
+const SolanaPoolSchema = new Schema<ISolanaPoolDocument>({
   address: {
     type: String,
     required: true,
@@ -36,4 +36,4 @@ const SolanaPoolSchema = new Schema<ISolanaPool>({
   },
 });
 
-export const SolanaPool = model<ISolanaPool>("SolanaPool", SolanaPoolSchema);
+export const SolanaPool = model<ISolanaPoolDocument>("SolanaPool", SolanaPoolSchema);

@@ -3,6 +3,7 @@ import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
@@ -91,49 +92,92 @@ export class TonScanner implements IBlockchainScanner {
   }
 
   private async processTonAccountTransactions(address: string): Promise<void> {
-    const response = await fetch(
-      `${this.tonApiUrl}/getTransactions?address=${address}&limit=10`,
-      { headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" } },
+    const lastSeenLt = await CursorStore.loadAddressCursor(
+      this.blockchain,
+      address,
     );
-    const resData: any = await response.json();
-    if (!resData.ok || !resData.result) return;
+    let newestLtThisPass: string | null = null;
+    let paginationLt: string | undefined;
+    let paginationHash: string | undefined;
 
-    for (const tonTx of resData.result) {
-      const txHash = tonTx.transaction_id.hash;
+    // Paginate backwards until we either run out of results or reach the cursor
+    while (true) {
+      const params = new URLSearchParams({
+        address,
+        limit: "100",
+        ...(lastSeenLt && { to_lt: lastSeenLt }),
+        ...(paginationLt && { lt: paginationLt }),
+        ...(paginationHash && { hash: paginationHash }),
+      });
 
-      // 1. Check Native TON Token Deposits
-      if (tonTx.in_msg && tonTx.in_msg.value > 0) {
-        const valueNanoTon = BigInt(tonTx.in_msg.value);
-        if (valueNanoTon > 10000000n) {
-          const nativeConfig = await AssetConfig.findOne({
-            blockchain: this.blockchain,
-            type: "NATIVE",
-          });
-          if (nativeConfig) {
-            const amount = (
-              Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
-            ).toString();
+      const response = await fetch(
+        `${this.tonApiUrl}/getTransactions?${params}`,
+        {
+          headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+        },
+      );
+      const resData: any = await response.json();
+      if (!resData.ok || !resData.result || resData.result.length === 0) break;
 
-            // 2. Use the central DepositService for native TON ingest (blockNumber omitted safely)
-            await DepositService.processDeposit(
-              this.blockchain,
-              address,
-              txHash,
-              amount,
-              nativeConfig.symbol,
-              0,
-            );
-          }
-        }
+      if (!newestLtThisPass) {
+        newestLtThisPass = resData.result[0].transaction_id.lt;
       }
 
-      // 2. Check Jetton Transfers (Checking the payload trigger)
-      if (tonTx.in_msg && tonTx.in_msg.msg_data?.text === "") {
-        await this.parseJettonTransfersIfPresent(address, tonTx, txHash);
+      for (const tonTx of resData.result) {
+        await this.processSingleTonTransaction(address, tonTx);
       }
+
+      if (resData.result.length < 100) break; // caught up — fewer than a full page returned
+
+      const oldest = resData.result[resData.result.length - 1];
+      paginationLt = oldest.transaction_id.lt;
+      paginationHash = oldest.transaction_id.hash;
+    }
+
+    if (newestLtThisPass) {
+      await CursorStore.saveAddressCursor(
+        this.blockchain,
+        address,
+        newestLtThisPass,
+      );
     }
   }
+  private async processSingleTonTransaction(
+    address: string,
+    tonTx: any,
+  ): Promise<void> {
+    const txHash = tonTx.transaction_id.hash;
 
+    // 1. Check Native TON Token Deposits
+    if (tonTx.in_msg && tonTx.in_msg.value > 0) {
+      const valueNanoTon = BigInt(tonTx.in_msg.value);
+      if (valueNanoTon > 10000000n) {
+        const nativeConfig = await AssetConfig.findOne({
+          blockchain: this.blockchain,
+          type: "NATIVE",
+        });
+        if (nativeConfig) {
+          const amount = (
+            Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
+          ).toString();
+
+          await DepositService.processDeposit(
+            this.blockchain,
+            address,
+            txHash,
+            amount,
+            nativeConfig.symbol,
+            0,
+          );
+        }
+      }
+    }
+
+    // 2. Check Jetton Transfers (Checking the payload trigger)
+    if (tonTx.in_msg && tonTx.in_msg.msg_data?.text === "") {
+      await this.parseJettonTransfersIfPresent(address, tonTx, txHash);
+    }
+  }
   private async parseJettonTransfersIfPresent(
     address: string,
     tonTx: any,

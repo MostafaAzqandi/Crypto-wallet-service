@@ -4,6 +4,7 @@ import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { AppError } from "../../utils/AppError.js";
+import { CursorStore } from "./cursorStore.js";
 
 export class BtcScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "BITCOIN";
@@ -22,13 +23,20 @@ export class BtcScanner implements IBlockchainScanner {
     this.hasError = false;
 
     try {
-      // Warm up standard config rules
       await this.syncSupportedTokens();
 
-      // Fetch block count height via Bitcoin Node RPC calls (JSON-RPC)
-      this.currentBlock = await this.getRpcBlockCount();
+      const savedCursor = await CursorStore.load(this.blockchain);
+      this.currentBlock = savedCursor ?? (await this.getRpcBlockCount());
 
-      // Run background task thread
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
+
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
@@ -55,11 +63,7 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlockCount(): Promise<number> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization:
-          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -76,11 +80,7 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlockHash(height: number): Promise<string> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization:
-          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -95,11 +95,7 @@ export class BtcScanner implements IBlockchainScanner {
   private async getRpcBlock(hash: string): Promise<any> {
     const res = await fetch(this.rpcUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization:
-          "Basic " + Buffer.from("devuser:devpassword").toString("base64"),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "1.0",
         id: "btcscanner",
@@ -131,6 +127,7 @@ export class BtcScanner implements IBlockchainScanner {
         }
 
         this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
         this.hasError = false;
       } catch (err) {
         logger.error(

@@ -5,6 +5,7 @@ import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import crypto from "crypto";
 import bs58 from "bs58";
 import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
 
 export class TronScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TRON";
@@ -30,8 +31,18 @@ export class TronScanner implements IBlockchainScanner {
       // Warm up supported tokens for TRON from the database
       await this.syncSupportedTokens();
 
-      // Fetch current block height
-      this.currentBlock = await this.getLatestBlockNumber();
+      // Resume from a persisted cursor if one exists; otherwise start at the chain tip
+      const savedCursor = await CursorStore.load(this.blockchain);
+      this.currentBlock = savedCursor ?? (await this.getLatestBlockNumber());
+
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
 
       // Kick off processing loop safely in the background
       this.loop();
@@ -109,6 +120,7 @@ export class TronScanner implements IBlockchainScanner {
         }
 
         this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
         this.hasError = false;
       } catch (err) {
         logger.error(
@@ -131,6 +143,7 @@ export class TronScanner implements IBlockchainScanner {
 
     const contractType = contract.type;
     const value = contract.parameter?.value;
+    const blockNumberAtProcessing = this.currentBlock;
 
     // Native TRX Transfers
     if (contractType === "TransferContract") {
@@ -161,6 +174,7 @@ export class TronScanner implements IBlockchainScanner {
               amount,
               nativeConfig.symbol,
               0,
+              blockNumberAtProcessing,
             );
           }
         }
@@ -204,13 +218,14 @@ export class TronScanner implements IBlockchainScanner {
               amount,
               tokenConfig.symbol,
               txIndex,
+              blockNumberAtProcessing,
             );
           }
         }
       } catch (err) {
         logger.error(
-          { err, blockchain: "TRON", blockNumber: this.currentBlock },
-          "Scanner error processing block",
+          { err, blockchain: "TRON", blockNumber: this.currentBlock, tx: txID },
+          "Failed TRC20 processing",
         );
       }
     }

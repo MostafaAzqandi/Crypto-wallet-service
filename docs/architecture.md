@@ -59,6 +59,7 @@
 | **Redis** | Two roles: (1) hot-path set membership (`scanner:addresses:{chain}`) so scanners can check "is this address ours" in O(1) without hitting MongoDB per transaction; (2) atomic counters/locks for concurrency-safe derivation-index allocation. |
 | **MongoDB** | System of record for wallets, pooled Solana addresses, detected transactions, and supported-asset configuration. |
 | **Logger** | All components log through a single shared Pino instance (`src/config/logger.ts`) rather than ad hoc `console.log` calls. |
+| **CursorStore** | Persists scan progress so a restart resumes where scanning left off instead of silently skipping activity. Two modes: block-height cursors (`scanner:last_block:{chain}`) for BTC/ETH/BSC/TRON, and per-address logical-time/signature cursors (`scanner:last_lt:{chain}:{address}` / `scanner:last_sig:solana:{address}`) for TON/Solana, which don't have a single linear chain position to resume from. |
 
 ## Data models
 
@@ -68,7 +69,7 @@ One document per `{user, chain}` (intended — see the known bug in `status.md` 
 
 ### `SolanaPool`
 `address, derivationIndex, isAllocated, assignedToUser, allocatedAt`
-Pre-generated address pool, since Solana's Ed25519 curve doesn't support unhardened public-key derivation the way secp256k1-based chains do.
+Pre-generated address pool, since Solana's Ed25519 curve doesn't support unhardened public-key derivation the way secp256k1-based chains do. **Allocating a `SolanaPool` row also creates a corresponding `Wallet` document** — `SolanaPool` tracks pool inventory (which pre-generated addresses exist and whether they're claimed), while `Wallet` remains the single source of truth every other part of the system (deposit matching, future read endpoints) queries against, same as every other chain.
 
 ### `Transaction`
 `txHash, logIndex, address, memo?, blockchain, amount (string), userId, status, asset, blockNumber, createdAt`

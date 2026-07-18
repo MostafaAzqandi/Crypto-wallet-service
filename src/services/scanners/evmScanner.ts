@@ -4,6 +4,7 @@ import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 
@@ -32,8 +33,18 @@ export class EvmScanner implements IBlockchainScanner {
       // Warm up supported tokens for this network from the database
       await this.syncSupportedTokens();
 
-      // Fetch start block height
-      this.currentBlock = await this.provider.getBlockNumber();
+      // Resume from a persisted cursor if one exists; otherwise start at the chain tip
+      const savedCursor = await CursorStore.load(this.blockchain);
+      this.currentBlock = savedCursor ?? (await this.provider.getBlockNumber());
+
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
 
       // Kick off processing loop in background
       this.loop();
@@ -100,6 +111,7 @@ export class EvmScanner implements IBlockchainScanner {
         }
 
         this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
         this.hasError = false;
       } catch (err) {
         logger.error(
@@ -170,7 +182,7 @@ export class EvmScanner implements IBlockchainScanner {
         const rawValue: bigint = decoded[0];
         const amount = ethers.formatUnits(rawValue, tokenConfig.decimals);
 
-        //  Pipe token logs straight to the shared execution layer
+        // Pipe token logs straight to the shared execution layer
         await DepositService.processDeposit(
           this.blockchain,
           addressLower,
@@ -178,6 +190,7 @@ export class EvmScanner implements IBlockchainScanner {
           amount,
           tokenConfig.symbol,
           log.index,
+          blockNumber,
         );
       }
     }

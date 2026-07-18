@@ -172,7 +172,82 @@ export class WalletService {
     );
 
     if (!poolWallet) {
-      logger.warn("Solana pool empty! Triggering auto-replenish...")
+      poolWallet = await this.replenishAndAllocate(userId);
+    }
+
+    // Mirror the allocation into Wallet — this is what DepositService and
+    // every read-endpoint query against, not SolanaPool directly.
+    try {
+      await Wallet.create({
+        userId,
+        blockchain: "SOLANA",
+        address: poolWallet.address,
+        derivationIndex: poolWallet.derivationIndex,
+      });
+    } catch (dbError: any) {
+      if (dbError.code === 11000) {
+        // A Wallet already exists for this user+chain (race with another
+        // concurrent request) — the SolanaPool row we just claimed is now
+        // orphaned as allocated-but-unlinked. Not ideal, but safe: return
+        // the existing wallet's address rather than the one we just claimed.
+        const existing = await Wallet.findOne({ userId, blockchain: "SOLANA" });
+        if (existing) {
+          const cacheKey = "scanner:addresses:solana";
+          await redisClient.sAdd(
+            cacheKey,
+            this.formatScannerAddress(existing.address, "SOLANA"),
+          );
+          return existing.address;
+        }
+      }
+      throw dbError;
+    }
+
+    const cacheKey = "scanner:addresses:solana";
+    const formattedAddressForCache = this.formatScannerAddress(
+      poolWallet.address,
+      "SOLANA",
+    );
+    await redisClient.sAdd(cacheKey, formattedAddressForCache);
+
+    return poolWallet.address;
+  }
+
+  private static async replenishAndAllocate(userId: string) {
+    const lockKey = "wallet:lock:solana-replenish";
+    const lockAcquired = await redisClient.set(lockKey, "1", {
+      NX: true,
+      EX: 30, // safety TTL in case the holder crashes mid-replenish
+    });
+
+    if (!lockAcquired) {
+      // Someone else is already replenishing — wait briefly and retry the allocation
+      // instead of also calling the Vault ourselves.
+      await new Promise((r) => setTimeout(r, 2000));
+      const poolWallet = await SolanaPool.findOneAndUpdate(
+        { isAllocated: false },
+        {
+          $set: {
+            isAllocated: true,
+            assignedToUser: userId,
+            allocatedAt: new Date(),
+          },
+        },
+        { new: true, sort: { derivationIndex: 1 } },
+      );
+
+      if (!poolWallet) {
+        throw new AppError(
+          "Solana pool still empty after waiting for a concurrent replenishment.",
+          503,
+        );
+      }
+      return poolWallet;
+    }
+
+    try {
+      logger.warn("Solana pool empty! Triggering auto-replenish");
+
       const response = await fetch(
         `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
         {
@@ -185,13 +260,39 @@ export class WalletService {
         },
       );
 
-      if (!response.ok)
+      if (!response.ok) {
         throw new AppError(
           "Failed to communicate with Vault during pool exhaustion event.",
           response.status,
         );
+      }
 
-      poolWallet = await SolanaPool.findOneAndUpdate(
+      const { addresses } = (await response.json()) as {
+        addresses: { address: string; derivationIndex: number }[];
+      };
+
+      if (!addresses || addresses.length === 0) {
+        throw new AppError(
+          "Vault returned no addresses to replenish pool.",
+          502,
+        );
+      }
+
+      await SolanaPool.insertMany(
+        addresses.map((a) => ({
+          address: a.address,
+          derivationIndex: a.derivationIndex,
+          isAllocated: false,
+        })),
+        { ordered: false }, // one duplicate-index failure shouldn't block the rest of the batch
+      );
+
+      logger.info(
+        { count: addresses.length },
+        "Solana pool replenished from Vault",
+      );
+
+      const poolWallet = await SolanaPool.findOneAndUpdate(
         { isAllocated: false },
         {
           $set: {
@@ -203,20 +304,16 @@ export class WalletService {
         { new: true, sort: { derivationIndex: 1 } },
       );
 
-      if (!poolWallet)
+      if (!poolWallet) {
         throw new AppError(
           "Solana pool allocation failed even after successful vault replenishment.",
           404,
         );
+      }
+
+      return poolWallet;
+    } finally {
+      await redisClient.del(lockKey);
     }
-
-    const cacheKey = "scanner:addresses:solana";
-    const formattedAddressForCache = this.formatScannerAddress(
-      poolWallet.address,
-      "SOLANA",
-    );
-    await redisClient.sAdd(cacheKey, formattedAddressForCache);
-
-    return poolWallet.address;
   }
 }

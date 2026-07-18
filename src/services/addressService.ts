@@ -78,12 +78,12 @@ export class AddressService {
     if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
-    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.regtest);
+    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.bitcoin);
     const child = node.derive(0).derive(index);
 
     const { address } = bitcoin.payments.p2wpkh({
       pubkey: child.publicKey,
-      network: bitcoin.networks.regtest,
+      network: bitcoin.networks.bitcoin,
     });
 
     if (!address) throw new AppError("Bitcoin address derivation failed", 503);

@@ -1,7 +1,8 @@
-import { Schema, model } from "mongoose";
-import { IAssetConfig } from "../types/index.js"; // Pulls in core interface!
+import mongoose, { Schema, Document } from "mongoose";
+import { IAssetConfig, EVM_CHAINS } from "../types/index.js"; // wherever it's currently defined
 
-const AssetConfigSchema = new Schema<IAssetConfig>({
+export interface IAssetConfigDocument extends IAssetConfig, Document {}
+const AssetConfigSchema = new Schema<IAssetConfigDocument>({
   symbol: {
     type: String,
     required: true,
@@ -20,7 +21,10 @@ const AssetConfigSchema = new Schema<IAssetConfig>({
   contractAddress: {
     type: String,
     default: null,
-    lowercase: true, // Keeps EVM contract address comparisons perfectly consistent
+    set: function (this: IAssetConfigDocument, val: string) {
+      if (!val) return val;
+      return EVM_CHAINS.includes(this.blockchain) ? val.toLowerCase() : val;
+    },
   },
   decimals: {
     type: Number,
@@ -31,7 +35,7 @@ const AssetConfigSchema = new Schema<IAssetConfig>({
     required: true,
   },
   estimatedGasLimit: {
-    type: Schema.Types.Mixed, // Allows BigInt or large numeric storage
+    type: Number,
     required: true,
   },
 });
@@ -39,7 +43,7 @@ const AssetConfigSchema = new Schema<IAssetConfig>({
 // Create a compound index so can't accidentally add the same asset twice on the same chain
 AssetConfigSchema.index({ symbol: 1, blockchain: 1 }, { unique: true });
 
-export const AssetConfig = model<IAssetConfig>(
+export const AssetConfig = mongoose.model<IAssetConfigDocument>(
   "AssetConfig",
   AssetConfigSchema,
 );

@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test:scanner": "tsx src/testScanner.ts"
+    "db:seed": "tsx src/scripts/seedAssets.ts"
   },
   "repository": {
     "type": "git",
