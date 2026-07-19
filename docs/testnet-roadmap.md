@@ -6,7 +6,7 @@ Pace assumed: part-time, steady. Adjust freely — the point is the order and th
 
 ---
 
-## Milestone 0 — Fix the known bugs (1–2 weeks)  — ✅ Done
+## Milestone 0 — Fix the known bugs (1–2 weeks) — ✅ Done
 
 Good first milestone: contained, well-understood problems, in code you already have.
 
@@ -20,7 +20,7 @@ Good first milestone: contained, well-understood problems, in code you already h
 
 ---
 
-## Milestone 1 — One chain, fully end-to-end (3–5 weeks)  — ✅ Done
+## Milestone 1 — One chain, fully end-to-end (3–5 weeks) — ✅ Done (Ethereum, Sepolia)
 
 Pick **Ethereum (Sepolia testnet)** first — best tooling, best docs, most Stack Overflow answers when you get stuck.
 
@@ -36,7 +36,7 @@ Pick **Ethereum (Sepolia testnet)** first — best tooling, best docs, most Stac
 
 ---
 
-## Milestone 2 — The other EVM-shaped chains (2–3 weeks)  — ✅ Done
+## Milestone 2 — The other EVM-shaped chains (2–3 weeks) — ✅ Done (BSC + TRON, both native and token transfers, validated against official testnet faucet-issued tokens rather than mainnet contract addresses)
 
 Now that one EVM chain works, BSC and TRON should go faster — same mental model, different quirks.
 
@@ -49,7 +49,7 @@ Now that one EVM chain works, BSC and TRON should go faster — same mental mode
 
 ---
 
-## Milestone 3 — The non-EVM chains (3–4 weeks)  — ✅ Done
+## Milestone 3 — The non-EVM chains (3–4 weeks) — ✅ Done (Bitcoin/regtest, Solana/devnet, TON/testnet — including TON's memo-based user attribution, the trickiest part of this milestone)
 
 These are conceptually the most different from each other — good for breadth of understanding.
 

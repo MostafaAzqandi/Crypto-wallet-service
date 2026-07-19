@@ -27,10 +27,8 @@ export class TonScanner implements IBlockchainScanner {
     this.hasError = false;
 
     try {
-      // Warm up supported asset configurations
       await this.syncSupportedTokens();
-
-      // Start checking transaction records
+      logger.info({ blockchain: this.blockchain }, "Scanner starting");
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
@@ -58,7 +56,6 @@ export class TonScanner implements IBlockchainScanner {
     this.supportedTokens.clear();
     for (const token of tokens) {
       if (token.contractAddress) {
-        // TON contract addresses are stored with exact case preservation
         this.supportedTokens.set(token.contractAddress, {
           symbol: token.symbol,
           decimals: token.decimals,
@@ -78,7 +75,7 @@ export class TonScanner implements IBlockchainScanner {
           await this.processTonAccountTransactions(address);
         }
 
-        this.hasError = false; // Reset error flag on a completely successful sweep pass
+        this.hasError = false;
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
         logger.error(
@@ -100,7 +97,6 @@ export class TonScanner implements IBlockchainScanner {
     let paginationLt: string | undefined;
     let paginationHash: string | undefined;
 
-    // Paginate backwards until we either run out of results or reach the cursor
     while (true) {
       const params = new URLSearchParams({
         address,
@@ -117,7 +113,16 @@ export class TonScanner implements IBlockchainScanner {
         },
       );
       const resData: any = await response.json();
-      if (!resData.ok || !resData.result || resData.result.length === 0) break;
+
+      if (!resData.ok || !resData.result) {
+        logger.warn(
+          { address, resData },
+          "TON getTransactions call did not return ok/result",
+        );
+        return;
+      }
+
+      if (resData.result.length === 0) break;
 
       if (!newestLtThisPass) {
         newestLtThisPass = resData.result[0].transaction_id.lt;
@@ -127,7 +132,7 @@ export class TonScanner implements IBlockchainScanner {
         await this.processSingleTonTransaction(address, tonTx);
       }
 
-      if (resData.result.length < 100) break; // caught up — fewer than a full page returned
+      if (resData.result.length < 100) break;
 
       const oldest = resData.result[resData.result.length - 1];
       paginationLt = oldest.transaction_id.lt;
@@ -142,12 +147,14 @@ export class TonScanner implements IBlockchainScanner {
       );
     }
   }
+
   private async processSingleTonTransaction(
     address: string,
     tonTx: any,
   ): Promise<void> {
     const txHash = tonTx.transaction_id.hash;
-
+    const memo = this.extractMemo(tonTx);
+    
     // 1. Check Native TON Token Deposits
     if (tonTx.in_msg && tonTx.in_msg.value > 0) {
       const valueNanoTon = BigInt(tonTx.in_msg.value);
@@ -157,6 +164,14 @@ export class TonScanner implements IBlockchainScanner {
           type: "NATIVE",
         });
         if (nativeConfig) {
+          if (!memo) {
+            logger.warn(
+              { address, txHash },
+              "TON native deposit has no memo — cannot attribute to a user, skipping",
+            );
+            return;
+          }
+
           const amount = (
             Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
           ).toString();
@@ -168,6 +183,8 @@ export class TonScanner implements IBlockchainScanner {
             amount,
             nativeConfig.symbol,
             0,
+            undefined, // blockNumber — not applicable to TON
+            memo,
           );
         }
       }
@@ -175,29 +192,56 @@ export class TonScanner implements IBlockchainScanner {
 
     // 2. Check Jetton Transfers (Checking the payload trigger)
     if (tonTx.in_msg && tonTx.in_msg.msg_data?.text === "") {
-      await this.parseJettonTransfersIfPresent(address, tonTx, txHash);
+      await this.parseJettonTransfersIfPresent(address, tonTx, txHash, memo);
     }
   }
+
+  private extractMemo(tonTx: any): string | undefined {
+    const rawBase64 = tonTx.in_msg?.msg_data?.text;
+    if (!rawBase64) return undefined;
+
+    try {
+      const decoded = Buffer.from(rawBase64, "base64");
+      // Simple text comments are prefixed with a 4-byte 0x00000000 opcode
+      // per TON's comment convention — strip it if present.
+      const hasOpcodePrefix =
+        decoded.length >= 4 && decoded.readUInt32BE(0) === 0;
+      const textBuffer = hasOpcodePrefix ? decoded.subarray(4) : decoded;
+      const text = textBuffer.toString("utf-8").trim();
+      return text.length > 0 ? text : undefined;
+    } catch (err) {
+      logger.warn({ err, rawBase64 }, "Failed to decode TON memo");
+      return undefined;
+    }
+  }
+
   private async parseJettonTransfersIfPresent(
     address: string,
     tonTx: any,
     txHash: string,
+    memo: string | undefined,
   ): Promise<void> {
     const outMsgs = tonTx.out_msgs || [];
     for (let msgIndex = 0; msgIndex < outMsgs.length; msgIndex++) {
       const msg = outMsgs[msgIndex];
       const sourceAddress = msg.source;
 
-      // Identify token configuration by the Jetton wallet source address
       const tokenConfig = this.supportedTokens.get(sourceAddress);
       if (!tokenConfig) continue;
 
       if (msg.destination === address && msg.value) {
+        if (!memo) {
+          logger.warn(
+            { address, txHash },
+            "TON Jetton deposit has no memo — cannot attribute to a user, skipping",
+          );
+          continue;
+        }
+
         const amount = (
           Number(msg.value) / Math.pow(10, tokenConfig.decimals)
         ).toString();
 
-        // 3. Use the central DepositService for Jetton token ingest
         await DepositService.processDeposit(
           this.blockchain,
           address,
@@ -205,6 +249,8 @@ export class TonScanner implements IBlockchainScanner {
           amount,
           tokenConfig.symbol,
           msgIndex,
+          undefined,
+          memo,
         );
       }
     }

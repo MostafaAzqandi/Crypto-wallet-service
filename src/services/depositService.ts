@@ -17,6 +17,7 @@ export class DepositService {
    * @param asset The asset symbol (e.g., "USDT", "SOL", "ETH")
    * @param logIndex Unique position in block/tx (prevents duplicate runs for multi-transfer transactions)
    * @param blockNumber Chronological block height (optional for account-polling networks like Solana & TON)
+   * @param memo Disambiguates users sharing one on-chain address (TON only — every other chain omits this)
    */
   public static async processDeposit(
     blockchain: Blockchain,
@@ -26,20 +27,30 @@ export class DepositService {
     asset: string,
     logIndex: number,
     blockNumber?: number,
+    memo?: string,
   ): Promise<void> {
     const normalizedAddress = EVM_CHAINS.includes(blockchain)
       ? address.toLowerCase().trim()
       : address.trim();
 
     try {
-      // Verify recipient wallet exists in our system
-      const walletRecord = await Wallet.findOne({
+      // Verify recipient wallet exists in our system.
+      // For memo-based chains (TON), the address alone is shared across every
+      // user — memo is the actual disambiguator, and MUST be included in the
+      // lookup or this will silently match an arbitrary wallet on that address.
+      const walletQuery: Record<string, unknown> = {
         address: normalizedAddress,
         blockchain,
-      });
+      };
+      if (memo !== undefined) {
+        walletQuery.memo = memo;
+      }
+
+      const walletRecord = await Wallet.findOne(walletQuery);
 
       if (!walletRecord) {
-        // Not our customer's address; ignore safely
+        // Not our customer's address (or, for TON, no wallet matches this
+        // memo specifically); ignore safely
         return;
       }
 
@@ -55,6 +66,7 @@ export class DepositService {
         asset,
         logIndex,
         ...(blockNumber !== undefined && { blockNumber }),
+        ...(memo !== undefined && { memo }),
       });
 
       // Generated once so it can be logged and reused for correlation
@@ -70,7 +82,6 @@ export class DepositService {
         logIndex,
         amount,
         asset,
-        ...(blockNumber !== undefined && { blockNumber }),
       });
 
       logger.info(
@@ -81,6 +92,7 @@ export class DepositService {
           amount,
           asset,
           txHash,
+          ...(memo !== undefined && { memo }),
         },
         "deposit ingested",
       );
