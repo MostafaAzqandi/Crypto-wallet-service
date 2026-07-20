@@ -63,7 +63,7 @@ These are conceptually the most different from each other — good for breadth o
 
 ---
 
-## Milestone 4 — Build the sweeper (single chain first) (3–5 weeks)
+## Milestone 4 — Build the sweeper (single chain first) (3–5 weeks) — ⚠️ Core Ethereum round trip proven, one real bug found (see `status.md`/`roadmap.md`) before it's safe to automate
 
 Don't try to build it for all six chains at once. Pick Ethereum again (you understand it best by now).
 
