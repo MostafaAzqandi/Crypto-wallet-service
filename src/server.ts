@@ -63,7 +63,6 @@ const startServer = async (): Promise<void> => {
     // 3. Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {
       scanners = [];
-      scanners = [];
 
       if (process.env.ETH_RPC_URL) {
         scanners.push(new EvmScanner(process.env.ETH_RPC_URL, "ETHEREUM"));

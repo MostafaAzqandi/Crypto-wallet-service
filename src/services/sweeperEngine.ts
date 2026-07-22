@@ -1,6 +1,12 @@
 import { ethers } from "ethers";
 import { TronWeb } from "tronweb";
 import * as bitcoin from "bitcoinjs-lib";
+import {
+  Connection,
+  PublicKey,
+  SystemProgram,
+  Transaction as SolanaTransaction,
+} from "@solana/web3.js";
 import { Wallet as WalletModel } from "../models/Wallet.js";
 import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { logger } from "../config/logger.js";
@@ -466,5 +472,129 @@ export class SweeperEngine {
     if (data.error)
       throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
     return data.result;
+  }
+
+  public static async sweepSolanaDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "SOLANA") {
+      throw new AppError("sweepSolanaDeposit only handles SOLANA wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "SOLANA",
+      status: "detected",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No recorded Solana deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_SOLANA;
+    if (!hotWalletAddress) {
+      throw new AppError("HOT_WALLET_ADDRESS_SOLANA is not configured", 500);
+    }
+
+    const connection = new Connection(process.env.SOLANA_RPC_URL!, "confirmed");
+    const depositPubkey = new PublicKey(wallet.address);
+    const hotWalletPubkey = new PublicKey(hotWalletAddress);
+
+    const balanceLamports = await connection.getBalance(depositPubkey);
+    if (balanceLamports === 0) {
+      logger.info(
+        { address: wallet.address },
+        "Nothing to sweep — zero balance",
+      );
+      return;
+    }
+
+    // No gas-seeding needed — the hot wallet pays the fee as feePayer,
+    // the deposit address only authorizes the transfer of its own balance.
+    // Sweep the full balance; rent-exemption isn't a concern here since a
+    // plain system account is allowed to go to exactly 0.
+    const { blockhash } = await connection.getLatestBlockhash();
+    const transaction = new SolanaTransaction({
+      feePayer: hotWalletPubkey,
+      recentBlockhash: blockhash,
+    }).add(
+      SystemProgram.transfer({
+        fromPubkey: depositPubkey,
+        toPubkey: hotWalletPubkey,
+        lamports: balanceLamports,
+      }),
+    );
+
+    const messageBytes = transaction.compileMessage().serialize();
+    const messageBase64 = messageBytes.toString("base64");
+
+    logger.info(
+      {
+        address: wallet.address,
+        sweepAmountLamports: balanceLamports,
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signatures for Solana sweep",
+    );
+
+    const depositSignature = await this.requestSolanaSignature(
+      wallet.address,
+      messageBase64,
+    );
+    const hotWalletSignature = await this.requestSolanaSignature(
+      hotWalletAddress,
+      messageBase64,
+    );
+
+    transaction.addSignature(
+      depositPubkey,
+      Buffer.from(depositSignature, "base64"),
+    );
+    transaction.addSignature(
+      hotWalletPubkey,
+      Buffer.from(hotWalletSignature, "base64"),
+    );
+
+    const rawTx = transaction.serialize();
+    const txHash = await connection.sendRawTransaction(rawTx);
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: txHash },
+      "Solana sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+  }
+
+  private static async requestSolanaSignature(
+    address: string,
+    messageBase64: string,
+  ): Promise<string> {
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-solana-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({ address, message: messageBase64 }),
+      },
+    );
+    
+    if (!response.ok) {
+    const errorBody = await response.text();
+    throw new AppError(`Vault Solana signing failed for ${address}: ${errorBody}`, response.status);
+  }
+
+  const { signature } = (await response.json()) as { signature: string };
+  return signature;
   }
 }

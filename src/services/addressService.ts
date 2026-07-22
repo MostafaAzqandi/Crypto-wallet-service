@@ -44,7 +44,8 @@ export class AddressService {
    * Math: Secp256k1 Elliptic Curve unhardened public derivation.
    */
   public static generateEVMAddress(xpub: string, index: number): string {
-    if (!xpub) throw new AppError(`ETHEREUM/BSC_XPUB configuration is missing`, 500);
+    if (!xpub)
+      throw new AppError(`ETHEREUM/BSC_XPUB configuration is missing`, 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
     const hdNode = ethers.HDNodeWallet.fromExtendedKey(sanitizedXpub);
@@ -89,37 +90,8 @@ export class AddressService {
     if (!address) throw new AppError("Bitcoin address derivation failed", 503);
     return address;
   }
-
   /**
-   * 5. SOLANA (SOL & SPL Tokens)
-   * Uses pre-allocated database pool because Ed25519 does not allow unhardened public xpubs.
-   */
-  public static async allocateSolanaAddress(userId: string): Promise<string> {
-    // Atomically find an unassigned pool address and reserve it for this user
-    const poolWallet = await SolanaPool.findOneAndUpdate(
-      { isAllocated: false },
-      {
-        $set: {
-          isAllocated: true,
-          assignedToUser: userId,
-          allocatedAt: new Date(),
-        },
-      },
-      { new: true }, // Returns the newly updated document
-    );
-
-    if (!poolWallet) {
-      throw new AppError(
-        "No available Solana deposit addresses left in the pool. Alerts triggered.",
-        503,
-      );
-    }
-
-    return poolWallet.address;
-  }
-
-  /**
-   * 6. TON (The Open Network)
+   * 5. TON (The Open Network)
    * Root Master Wallet with dynamic, user-specific numeric Memo tracking.
    */
   public static generateTonMemoConfig(
