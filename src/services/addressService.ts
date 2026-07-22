@@ -6,7 +6,7 @@ import * as ecc from "tiny-secp256k1";
 import { SolanaPool } from "../models/SolanaPool.js";
 import { AppError } from "../utils/AppError.js";
 
-const bip32 = BIP32Factory(ecc);
+export const bip32 = BIP32Factory(ecc);
 
 /**
  * Maps modern hierarchical deterministic prefixes to standard xpub/tpub magic bytes
@@ -78,12 +78,12 @@ export class AddressService {
     if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
 
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
-    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.bitcoin);
+    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.testnet);
     const child = node.derive(0).derive(index);
 
     const { address } = bitcoin.payments.p2wpkh({
       pubkey: child.publicKey,
-      network: bitcoin.networks.bitcoin,
+      network: bitcoin.networks.testnet,
     });
 
     if (!address) throw new AppError("Bitcoin address derivation failed", 503);

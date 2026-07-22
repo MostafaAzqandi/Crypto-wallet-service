@@ -40,6 +40,7 @@
     "bs58": "^6.0.0",
     "bullmq": "^5.80.2",
     "dotenv": "^17.4.2",
+    "ecpair": "^3.0.1",
     "ethers": "^6.17.0",
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",
