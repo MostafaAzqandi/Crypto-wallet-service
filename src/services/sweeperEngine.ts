@@ -7,6 +7,7 @@ import {
   SystemProgram,
   Transaction as SolanaTransaction,
 } from "@solana/web3.js";
+import { NotificationService } from "./notificationService.js";
 import { Wallet as WalletModel } from "../models/Wallet.js";
 import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { logger } from "../config/logger.js";
@@ -50,12 +51,10 @@ export class SweeperEngine {
 
     // Gate everything on this system having actually recorded at least one
     // deposit for this address — never sweep purely off live chain balance.
-    // TODO: once confirmation-depth tracking (Phase 1) exists, restrict this
-    // to status: "confirmed" instead of "detected".
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain,
-      status: "detected",
+      status: "confirmed",
     });
 
     if (eligibleDeposits.length === 0) {
@@ -187,6 +186,10 @@ export class SweeperEngine {
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
     );
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
   }
 
   public static async sweepTronDeposit(walletId: string): Promise<void> {
@@ -199,7 +202,7 @@ export class SweeperEngine {
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain: "TRON",
-      status: "detected",
+      status: "confirmed",
     });
 
     if (eligibleDeposits.length === 0) {
@@ -303,6 +306,11 @@ export class SweeperEngine {
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
     );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
   }
 
   public static async sweepBitcoinDeposit(walletId: string): Promise<void> {
@@ -320,7 +328,7 @@ export class SweeperEngine {
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain: "BITCOIN",
-      status: "detected",
+      status: "confirmed",
     });
 
     if (eligibleDeposits.length === 0) {
@@ -351,7 +359,7 @@ export class SweeperEngine {
       if (!txout) {
         logger.warn(
           { txHash: deposit.txHash, logIndex: deposit.logIndex },
-          "Recorded deposit's UTXO is already spent — skipping",
+          "Recorded deposit's UTXO is already spent - skipping",
         );
         continue;
       }
@@ -457,6 +465,11 @@ export class SweeperEngine {
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
     );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
   }
 
   private static async bitcoinRpcCall(
@@ -474,6 +487,53 @@ export class SweeperEngine {
     return data.result;
   }
 
+  public static async sweepTonDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "TON") {
+      throw new AppError("sweepTonDeposit only handles TON wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "TON",
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No confirmed TON deposits eligible to sweep",
+      );
+      return;
+    }
+
+    // No on-chain transfer: TON_MASTER_ADDRESS already IS the hot wallet for
+    // this chain — every user deposits directly into it via memo. "Sweeping"
+    // here is purely the bookkeeping transition to completed, so TON behaves
+    // consistently with every other chain's status lifecycle rather than
+    // staying stuck at "confirmed" forever.
+    //
+    // If TON_MASTER_ADDRESS and the real hot/cold wallet are ever split, the
+    // real transfer (build unsigned tx, Vault signs, broadcast) belongs here,
+    // gated the same way as every other chain.
+
+    logger.info(
+      { address: wallet.address, memoCount: eligibleDeposits.length },
+      "Marking TON deposits completed (no on-chain transfer - master address is the hot wallet)",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
   public static async sweepSolanaDeposit(walletId: string): Promise<void> {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
@@ -484,7 +544,7 @@ export class SweeperEngine {
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain: "SOLANA",
-      status: "detected",
+      status: "confirmed",
     });
 
     if (eligibleDeposits.length === 0) {
@@ -508,7 +568,7 @@ export class SweeperEngine {
     if (balanceLamports === 0) {
       logger.info(
         { address: wallet.address },
-        "Nothing to sweep — zero balance",
+        "Nothing to sweep - zero balance",
       );
       return;
     }
@@ -571,6 +631,11 @@ export class SweeperEngine {
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
     );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
   }
 
   private static async requestSolanaSignature(
@@ -588,13 +653,16 @@ export class SweeperEngine {
         body: JSON.stringify({ address, message: messageBase64 }),
       },
     );
-    
-    if (!response.ok) {
-    const errorBody = await response.text();
-    throw new AppError(`Vault Solana signing failed for ${address}: ${errorBody}`, response.status);
-  }
 
-  const { signature } = (await response.json()) as { signature: string };
-  return signature;
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new AppError(
+        `Vault Solana signing failed for ${address}: ${errorBody}`,
+        response.status,
+      );
+    }
+
+    const { signature } = (await response.json()) as { signature: string };
+    return signature;
   }
 }

@@ -5,6 +5,7 @@ dotenv.config();
 import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
+import { ConfirmationTracker } from "./services/confirmationTracker.js";
 import { logger } from "./config/logger.js";
 
 // Scanner Imports
@@ -17,6 +18,7 @@ import { IBlockchainScanner } from "./types/index.js";
 
 import "./services/queue/webhookWorker.js";
 
+const confirmationTracker = new ConfirmationTracker();
 const PORT: number = Number(process.env.PORT) || 5000;
 const app = express();
 
@@ -60,6 +62,8 @@ const startServer = async (): Promise<void> => {
     // 2. Seed cache before starting scanners
     await seedRedisAddressCache();
 
+    confirmationTracker.start();
+    
     // 3. Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {
       scanners = [];

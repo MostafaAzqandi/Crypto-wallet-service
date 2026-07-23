@@ -25,6 +25,6 @@ export async function queueDepositWebhook(
   payload: IWebhookPayload,
 ): Promise<void> {
   // Deduplicates multiple delivery attempts of the exact same deposit
-  const jobName = `deposit-${payload.blockchain}-${payload.txHash}-${payload.address}`;
+  const jobName =`${payload.status}-${payload.blockchain}-${payload.txHash}-${payload.address}` // `deposit-${payload.blockchain}-${payload.txHash}-${payload.address}`;
   await webhookQueue.add(jobName, payload, { jobId: jobName });
 }

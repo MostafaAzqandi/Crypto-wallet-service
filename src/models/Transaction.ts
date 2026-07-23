@@ -17,7 +17,7 @@ export interface ITransactionDocument extends Document {
 
 const TransactionSchema = new Schema<ITransactionDocument>(
   {
-    txHash: { type: String, required: true, lowercase: true, index: true },
+    txHash: { type: String, required: true, trim: true, index: true },
     logIndex: { type: Number, required: true, default: 0 },
     address: { type: String, required: true, index: true }, // Keep original case for TON central address
     memo: { type: String, default: null, index: true },

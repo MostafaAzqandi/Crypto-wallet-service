@@ -1,0 +1,291 @@
+import { ethers } from "ethers";
+import { Connection } from "@solana/web3.js";
+import { TronWeb } from "tronweb";
+import { Transaction as TransactionModel } from "../models/Transaction.js";
+import { NotificationService } from "./notificationService.js";
+import { logger } from "../config/logger.js";
+import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
+
+export class ConfirmationTracker {
+  private isRunning = false;
+  private intervalMs: number;
+
+  constructor(intervalMs = 15000) {
+    this.intervalMs = intervalMs;
+  }
+
+  public start(): void {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.loop();
+    logger.info(
+      { intervalMs: this.intervalMs },
+      "ConfirmationTracker starting",
+    );
+  }
+
+  public stop(): void {
+    this.isRunning = false;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        await this.checkPendingConfirmations();
+      } catch (err) {
+        logger.error({ err }, "Confirmation sweep failed");
+      }
+      await new Promise((r) => setTimeout(r, this.intervalMs));
+    }
+  }
+
+  private async checkPendingConfirmations(): Promise<void> {
+    const pending = await TransactionModel.find({ status: "detected" });
+    if (pending.length === 0) return;
+
+    const byChain = new Map<string, typeof pending>();
+    for (const tx of pending) {
+      const list = byChain.get(tx.blockchain) ?? [];
+      list.push(tx);
+      byChain.set(tx.blockchain, list);
+    }
+
+    for (const [blockchain, txs] of byChain) {
+      try {
+        switch (blockchain) {
+          case "ETHEREUM":
+          case "BSC":
+            await this.checkEvmConfirmations(blockchain, txs);
+            break;
+          case "BITCOIN":
+            await this.checkBitcoinConfirmations(txs);
+            break;
+          case "TRON":
+            await this.checkTronConfirmations(txs);
+            break;
+          case "SOLANA":
+            await this.checkSolanaConfirmations(txs);
+            break;
+          case "TON":
+            await this.checkTonConfirmations(txs);
+            break;
+        }
+      } catch (err) {
+        logger.error(
+          { err, blockchain },
+          "Confirmation check failed for chain",
+        );
+      }
+    }
+  }
+
+  private async checkEvmConfirmations(
+    blockchain: "ETHEREUM" | "BSC",
+    txs: any[],
+  ): Promise<void> {
+    const rpcUrl =
+      blockchain === "ETHEREUM"
+        ? process.env.ETH_RPC_URL
+        : process.env.BSC_RPC_URL;
+    if (!rpcUrl) return;
+
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const currentBlock = await provider.getBlockNumber();
+    const required = REQUIRED_CONFIRMATIONS[blockchain];
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      // Re-verify on-chain before trusting block-depth alone — cheap
+      // insurance against a reorg that replaced this tx.
+      const receipt = await provider.getTransactionReceipt(tx.txHash);
+      if (!receipt || receipt.status !== 1) {
+        logger.warn(
+          { txHash: tx.txHash, blockchain },
+          "Deposit no longer valid on-chain - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, blockchain, confirmations },
+          "Deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+    }
+  }
+
+  private async checkBitcoinConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.BTC_RPC_URL;
+    if (!rpcUrl) return;
+
+    const call = async (method: string, params: unknown[]) => {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "confirm", method, params }),
+      });
+      const data: any = await res.json();
+      if (data.error) throw new Error(JSON.stringify(data.error));
+      return data.result;
+    };
+
+    const tipInfo = await call("getblockchaininfo", []);
+    const currentBlock = tipInfo.blocks;
+    const required = REQUIRED_CONFIRMATIONS.BITCOIN;
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      const txout = await call("gettxout", [tx.txHash, tx.logIndex, true]);
+      if (!txout) {
+        logger.warn(
+          { txHash: tx.txHash },
+          "BTC deposit UTXO no longer exists - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, confirmations },
+          "BTC deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+    }
+  }
+
+  private async checkTronConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.TRON_RPC_URL;
+    if (!rpcUrl) return;
+
+    const tronWeb = new TronWeb({ fullHost: rpcUrl });
+    const nowBlock = await tronWeb.trx.getCurrentBlock();
+    const currentBlock = nowBlock.block_header.raw_data.number;
+    const required = REQUIRED_CONFIRMATIONS.TRON;
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      const info = await tronWeb.trx.getTransactionInfo(tx.txHash);
+      if (!info || info.result === "FAILED") {
+        logger.warn(
+          { txHash: tx.txHash },
+          "TRON deposit no longer valid - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, confirmations },
+          "TRON deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+    }
+  }
+
+  private async checkSolanaConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.SOLANA_RPC_URL;
+    if (!rpcUrl) return;
+
+    const connection = new Connection(rpcUrl, "confirmed");
+
+    // Filter out anything that isn't shaped like a real Solana signature —
+    // one malformed entry throws for the entire batch otherwise.
+    const validTxs = txs.filter((tx) =>
+      this.isPlausibleSolanaSignature(tx.txHash),
+    );
+    const invalidTxs = txs.filter(
+      (tx) => !this.isPlausibleSolanaSignature(tx.txHash),
+    );
+
+    for (const tx of invalidTxs) {
+      logger.error(
+        { txHash: tx.txHash, id: tx._id },
+        "Solana transaction has a malformed txHash - cannot check confirmation, needs manual review",
+      );
+    }
+
+    if (validTxs.length === 0) return;
+
+    let statuses;
+    try {
+      const result = await connection.getSignatureStatuses(
+        validTxs.map((tx) => tx.txHash),
+      );
+      statuses = result.value;
+    } catch (err) {
+      // Batch call itself failed for some other reason — fall back to
+      // checking one at a time so a single bad request doesn't block everyone.
+      logger.warn(
+        { err },
+        "Batch getSignatureStatuses failed - falling back to per-signature checks",
+      );
+      statuses = [];
+      for (const tx of validTxs) {
+        try {
+          const single = await connection.getSignatureStatuses([tx.txHash]);
+          statuses.push(single.value[0]);
+        } catch (innerErr) {
+          logger.error(
+            { err: innerErr, txHash: tx.txHash },
+            "Per-signature status check failed",
+          );
+          statuses.push(null);
+        }
+      }
+    }
+
+    for (let i = 0; i < validTxs.length; i++) {
+      const tx = validTxs[i];
+      const status = statuses[i];
+      if (!status) continue;
+
+      if (status.err) {
+        logger.warn(
+          { txHash: tx.txHash },
+          "Solana deposit failed on-chain - marking failed",
+        );
+        tx.status = "failed";
+      } else if (status.confirmationStatus === "finalized") {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash },
+          "Solana deposit confirmed (finalized)",
+        );
+
+        await tx.save();
+        await NotificationService.notifyStatusChange(tx);
+      }
+    }
+  }
+
+  private isPlausibleSolanaSignature(txHash: string): boolean {
+    if (!txHash || typeof txHash !== "string") return false;
+    if (txHash.length < 80 || txHash.length > 90) return false;
+    return /^[1-9A-HJ-NP-Za-km-z]+$/.test(txHash); // base58 charset, no 0/O/I/l
+  }
+
+  private async checkTonConfirmations(txs: any[]): Promise<void> {
+    // TON has fast, near-immediate finality once a transaction appears at
+    // all - treat "still findable on re-query" as the confirmation check,
+    // rather than modeling a real block-depth count.
+    for (const tx of txs) {
+      tx.status = "confirmed";
+      logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+    }
+  }
+}

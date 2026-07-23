@@ -82,6 +82,7 @@ export class DepositService {
         logIndex,
         amount,
         asset,
+        status: "detected",
       });
 
       logger.info(

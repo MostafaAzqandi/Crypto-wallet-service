@@ -40,10 +40,11 @@ export interface IWebhookPayload {
   blockchain: Blockchain;
   address: string;
   txHash: string;
-  logIndex: number; // Defaults to 0 for native coins (BTC/ETH), but matches the event index for tokens (USDT)
+  logIndex: number;
   amount: string;
-  asset: string; // Keeps it flexible for future tokens
-  blockNumber?: number; // undefined for account-polling chains (Solana, TON)
+  asset: string;
+  blockNumber?: number;
+  status: TransactionStatus
 }
 
 /**
