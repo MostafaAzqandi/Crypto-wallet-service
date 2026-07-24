@@ -1,22 +1,21 @@
 import express, { Request, Response } from "express";
 import dotenv from "dotenv";
-dotenv.config();
-
 import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
+import { Wallet } from "./models/Wallet.js";
+import { WalletService } from "./services/walletService.js";
+import { redisClient } from "./config/redis.js";
 import { ConfirmationTracker } from "./services/confirmationTracker.js";
 import { logger } from "./config/logger.js";
-
-// Scanner Imports
 import { EvmScanner } from "./services/scanners/evmScanner.js";
 import { SolanaScanner } from "./services/scanners/solanaScanner.js";
 import { TonScanner } from "./services/scanners/tonScanner.js";
 import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
-
 import "./services/queue/webhookWorker.js";
+dotenv.config()
 
 const confirmationTracker = new ConfirmationTracker();
 const PORT: number = Number(process.env.PORT) || 5000;
@@ -47,24 +46,53 @@ app.get("/health", (req: Request, res: Response) => {
 });
 
 const seedRedisAddressCache = async (): Promise<void> => {
-  // Logic to fetch all wallet addresses from Mongo and populate Redis sets
-  // e.g., redisClient.sAdd(`scanner:addresses:${chain}`, address)
-  logger.info("Redis address cache seeding complete");
+  const wallets = await Wallet.find({}, { address: 1, blockchain: 1 });
+
+  if (wallets.length === 0) {
+    logger.info("No existing wallets to seed into Redis");
+    return;
+  }
+
+  const byChain = new Map<string, string[]>();
+  for (const wallet of wallets) {
+    const formatted = WalletService.formatScannerAddress(
+      wallet.address,
+      wallet.blockchain,
+    );
+    const list = byChain.get(wallet.blockchain) ?? [];
+    list.push(formatted);
+    byChain.set(wallet.blockchain, list);
+  }
+
+  for (const [blockchain, addresses] of byChain) {
+    const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
+    // sAdd accepts an array — one round trip per chain instead of one per address
+    await redisClient.sAdd(cacheKey, addresses);
+    logger.info(
+      { blockchain, count: addresses.length },
+      "Seeded Redis address cache for chain",
+    );
+  }
+
+  logger.info(
+    { totalWallets: wallets.length, chains: byChain.size },
+    "Redis address cache seeding complete",
+  );
 };
 
 const startServer = async (): Promise<void> => {
   try {
-    // 1. Initialize Infrastructure
+    // Initialize Infrastructure
     await connectDatabase();
     await connectRedis();
     logger.info("Data layers initialized successfully");
 
-    // 2. Seed cache before starting scanners
+    // Seed cache before starting scanners
     await seedRedisAddressCache();
-
+    // Initialize confirmationtraker
     confirmationTracker.start();
-    
-    // 3. Initialize Scanners
+
+    // Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {
       scanners = [];
 
@@ -107,7 +135,7 @@ const startServer = async (): Promise<void> => {
       );
     }
 
-    // 4. Start HTTP Server
+    // Start HTTP Server
     app.listen(PORT, () => {
       logger.info(
         { port: PORT, env: process.env.NODE_ENV },

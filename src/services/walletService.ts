@@ -10,7 +10,7 @@ export class WalletService {
   /**
    * Safe helper to normalize address casing for Redis sets based on the network type
    */
-  private static formatScannerAddress(
+  public static formatScannerAddress(
     address: string,
     blockchain: Blockchain,
   ): string {

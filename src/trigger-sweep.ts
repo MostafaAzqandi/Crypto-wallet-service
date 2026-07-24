@@ -5,7 +5,7 @@ dotenv.config();
 
 async function mmd() {
   await connectDatabase();
-  await SweeperEngine.sweepSolanaDeposit("6a609190705e825cdc139a17");
+  await SweeperEngine.sweepTonDeposit("6a6232ae04698108878caf34");
   process.exit(0);
 }
 mmd();

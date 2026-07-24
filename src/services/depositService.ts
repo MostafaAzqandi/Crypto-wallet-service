@@ -1,7 +1,6 @@
 import { Wallet } from "../models/Wallet.js";
 import { Transaction } from "../models/Transaction.js";
-import { queueDepositWebhook } from "./queue/webhookQueue.js";
-import { randomUUID } from "crypto";
+import { NotificationService } from "./notificationService.js";
 import { Blockchain, EVM_CHAINS } from "../types/index.js";
 import { logger } from "../config/logger.js";
 
@@ -56,7 +55,7 @@ export class DepositService {
 
       // Persist transaction details
       // If blockNumber is undefined, it won't be appended, avoiding validation errors
-      await Transaction.create({
+      const createdTransaction = await Transaction.create({
         txHash,
         address: normalizedAddress,
         blockchain,
@@ -69,25 +68,10 @@ export class DepositService {
         ...(memo !== undefined && { memo }),
       });
 
-      // Generated once so it can be logged and reused for correlation
-      const eventId = randomUUID();
-
-      // Dispatch payload to the webhook background task queue (e.g., BullMQ)
-      await queueDepositWebhook({
-        eventId,
-        userId: walletRecord.userId,
-        blockchain,
-        address: normalizedAddress,
-        txHash,
-        logIndex,
-        amount,
-        asset,
-        status: "detected",
-      });
+      await NotificationService.notifyStatusChange(createdTransaction);
 
       logger.info(
         {
-          eventId,
           blockchain,
           userId: walletRecord.userId,
           amount,
