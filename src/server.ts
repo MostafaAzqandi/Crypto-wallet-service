@@ -15,7 +15,8 @@ import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
 import "./services/queue/webhookWorker.js";
-dotenv.config()
+import { globalErrorHandler } from "./middlewares/errorHandler.js";
+dotenv.config();
 
 const confirmationTracker = new ConfirmationTracker();
 const PORT: number = Number(process.env.PORT) || 5000;
@@ -44,6 +45,9 @@ app.get("/health", (req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Errorhandler
+app.use(globalErrorHandler);
 
 const seedRedisAddressCache = async (): Promise<void> => {
   const wallets = await Wallet.find({}, { address: 1, blockchain: 1 });
@@ -89,6 +93,7 @@ const startServer = async (): Promise<void> => {
 
     // Seed cache before starting scanners
     await seedRedisAddressCache();
+
     // Initialize confirmationtraker
     confirmationTracker.start();
 

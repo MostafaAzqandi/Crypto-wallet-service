@@ -6,17 +6,17 @@ This is the security posture checklist for the service, mirroring the "Critical 
 
 - ✅ This service never generates, stores, or transmits private keys or seed phrases. Address derivation is done entirely from extended public keys (xPub/tPub) or, for chains that don't support public-key-only HD derivation (Solana, TON), via a pre-generated pool or a shared address + memo scheme.
 - ✅ (by design) Transaction signing is delegated to a separate, external signing/Vault service. This repo should never gain a dependency that requires a private key or mnemonic.
-- **Action item:** once the sweeper is implemented, its integration with the Vault must be reviewed specifically for this boundary — the sweeper builds _unsigned_ transactions and hands them off; it must never receive signed material back that it then re-broadcasts with embedded key material, and must never receive a private key itself.
+- **Action item:** once the sweeper is implemented, its integration with the Vault must be reviewed specifically for this boundary — the sweeper builds *unsigned* transactions and hands them off; it must never receive signed material back that it then re-broadcasts with embedded key material, and must never receive a private key itself.
 
 ## API protections
 
-| Control                         | Status | Detail                                                                                                                                                                                                                                              |
-| ------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Authentication                  | ✅     | API-key header (`x-api-key`) checked against a server-side secret                                                                                                                                                                                   |
-| IP whitelisting                 | ⚠️     | Implemented, but uses `req.ip` directly without configuring Express `trust proxy`. Needs to be revisited for whatever reverse-proxy/load-balancer topology this is deployed behind, or it will either reject legitimate traffic or become spoofable |
-| Rate limiting                   | ⚠️     | Implemented via `express-rate-limit` with the default in-memory store. Needs a shared store (Redis-backed) before running more than one instance of the service                                                                                     |
-| Input validation                | ❌     | No schema validation on request bodies today. This is a real gap — unvalidated fields passed into Mongoose queries are a NoSQL-injection risk and should be closed before this handles production traffic                                           |
-| Constant-time secret comparison | ❌     | The API-key check uses a plain `!==` comparison; should use `crypto.timingSafeEqual`                                                                                                                                                                |
+| Control | Status | Detail |
+|---|---|---|
+| Authentication | ✅ | API-key header (`x-api-key`) checked against a server-side secret |
+| IP whitelisting | ⚠️ | Implemented, but uses `req.ip` directly without configuring Express `trust proxy`. Needs to be revisited for whatever reverse-proxy/load-balancer topology this is deployed behind, or it will either reject legitimate traffic or become spoofable |
+| Rate limiting | ⚠️ | Implemented via `express-rate-limit` with the default in-memory store. Needs a shared store (Redis-backed) before running more than one instance of the service |
+| Input validation | ✅ | Zod schema validation added on the deposit-address endpoint (`blockchain` strict enum, `userId` bounded/character-restricted string), applied via a reusable `validate` middleware. Confirmed closing the NoSQL-injection surface — `{"userId":{"$ne":null}}` is now rejected before reaching `Wallet.findOne`. **Found and fixed along the way:** `globalErrorHandler` was written early in the session but never actually mounted on the Express app (`app.use(globalErrorHandler)` was missing entirely, then briefly misplaced inside the `/health` route's callback) — every error response all session, including this validation work, was silently falling through to Express's default HTML error page instead of the custom JSON handler until this was caught and fixed. Other endpoints beyond deposit-address don't exist yet to validate (see the read-API item in `roadmap.md`). |
+| Constant-time secret comparison | ❌ | The API-key check uses a plain `!==` comparison; should use `crypto.timingSafeEqual` |
 
 ## Secrets management
 
@@ -26,7 +26,9 @@ This is the security posture checklist for the service, mirroring the "Critical 
 
 ## Logging
 
-- - ✅ Structured logging is now in place via Pino (`src/config/logger.ts`), replacing `console.log`/`console.error` across the codebase. Redaction is configured for known-sensitive fields (e.g. `*.apiKey`, `*.xpub`, `*.secret`, `req.headers.x-api-key`) so they're masked automatically rather than relying on every call site remembering to sanitize.
+- ⚠️ Current logging is `console.log`/`console.error` only. Two concerns specific to the security requirements:
+  1. Nothing in the codebase currently logs a secret or key (good), but there's also no structured logger enforcing that discipline going forward — worth adopting a logger with automatic redaction rules for known-sensitive field names (`secret`, `apiKey`, `xpub`, `token`, etc.) as a safety net.
+  2. At least one code path (scanner ingestion) currently discards errors silently rather than logging them — this works *against* the "comprehensive logs of transactions, statuses, and errors" requirement. See `status.md`.
 
 ## Idempotency & duplicate processing
 
@@ -42,12 +44,12 @@ This is the security posture checklist for the service, mirroring the "Critical 
 
 Before this service handles real user funds in production, the following should all be true (cross-referenced to `roadmap.md` phases):
 
-- [ ] Input validation on all endpoints (Zod/Joi schema)
+- [x] Input validation on all endpoints (Zod/Joi schema)
 - [ ] Constant-time API key comparison
 - [ ] `trust proxy` configured correctly for the actual deployment topology
 - [ ] Rate limiting backed by a shared store (Redis)
 - [ ] Secrets management decision made and implemented (not bare env vars in production)
-- [x] Structured logging with redaction rules
+- [ ] Structured logging with redaction rules
 - [ ] Wallet uniqueness bug fixed and covered by a regression test
 - [ ] Confirmation-depth tracking implemented (a deposit shouldn't be treated as final on first sight)
 - [ ] Sweeper implemented and its Vault integration specifically reviewed for key-custody boundaries

@@ -12,12 +12,12 @@ Phased plan to take the service from its current state to full compliance with [
 
 All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end on real testnets: address issuance → on-chain deposit → detection → ingestion → webhook delivery.
 
-## Phase 1 — Reliability of the deposit pipeline
+## Phase 1 — Reliability of the deposit pipeline — ✅ Complete
 
 6. ~~Persist scanner cursors so restarts resume where they left off~~ — done for all five active scanners. Block-based cursors (`CursorStore.load`/`save`) for BTC/ETH/BSC/TRON; per-address cursors (`loadAddressCursor`/`saveAddressCursor`) for TON, matching Solana's pre-existing per-address signature cursor. Validated via a real mid-scan restart.
-7. Implement Redis address-cache backfill on boot from MongoDB (`seedRedisAddressCache` is still a documented stub), so a cache loss doesn't silently blind the scanners to existing users.
+7. ~~Implement Redis address-cache backfill on boot from MongoDB~~ — done: `seedRedisAddressCache` now queries all `Wallet` documents, groups by chain, and batch-`sAdd`s each chain's addresses into `scanner:addresses:{chain}` — reusing `WalletService.formatScannerAddress` (now public) rather than a third copy of the EVM-casing rule. Idempotent, safe to run on every boot regardless of whether the cache was actually lost. Validated by manually flushing the Redis keys with existing wallets in Mongo and confirming a restart repopulates them.
 8. ~~Implement confirmation-depth tracking per chain~~ — done: `ConfirmationTracker` runs as an independent polling loop, advancing `detected` → `confirmed`/`failed` per chain against `config/confirmations.ts`, re-verifying on-chain state before trusting block-depth alone. All five real sweepers now gate on `status: "confirmed"` instead of `"detected"` as a result — this was the actual blocker keeping the sweeper from being automatable, and it's now closed.
-9. Add input validation (Zod/Joi) to the deposit-address endpoint. Closes a real NoSQL-injection surface (unvalidated `userId`/`blockchain` reach a Mongoose query directly) and would have caught several of this session's own test-payload typos (e.g. `"ETHERIUM"`) before they ever reached a Redis key.
+9. ~~Add input validation to the deposit-address endpoint~~ — done: Zod schema (`validators/walletValidators.ts`) enforced via a generic `validate` middleware. `blockchain` is a strict enum, `userId` is a bounded, character-restricted string. Confirmed closing the NoSQL-injection surface directly (`{"userId":{"$ne":null}}` now rejected before reaching `Wallet.findOne`) and confirmed rejecting invalid chain values (the exact `"ETHERIUM"`-typo class of bug from earlier this session).
 
 ## Phase 2 — Complete the core product
 
