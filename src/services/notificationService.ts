@@ -1,16 +1,9 @@
 import { queueDepositWebhook } from "./queue/webhookQueue.js";
 import { randomUUID } from "crypto";
 import { logger } from "../config/logger.js";
-import { ITransactionDocument } from "../models/Transaction.js"; // adjust to your actual exported type
+import { ITransactionDocument } from "../models/Transaction.js";
 
 export class NotificationService {
-  /**
-   * Notifies the exchange backend of a transaction's current status
-   * (detected / confirmed / failed / completed / TODO: seeding_gas). Never throws — a webhook
-   * failure is logged, not propagated, so it can't block or corrupt the
-   * caller's own state transition. See notifiedAt note below for the
-   * recovery gap this still leaves open.
-   */
   public static async notifyStatusChange(tx: ITransactionDocument): Promise<void> {
     try {
       await queueDepositWebhook({
@@ -25,15 +18,39 @@ export class NotificationService {
         blockNumber: tx.blockNumber,
         status: tx.status,
       });
+
+      tx.notifiedAt = new Date();
+      await tx.save();
     } catch (err) {
       logger.error(
         { err, txHash: tx.txHash, status: tx.status },
         "Webhook enqueue failed - notification may be missing",
       );
-      // TODO: no retry path exists for this today. A `notifiedAt` field on
-      // Transaction, set only on successful enqueue, would let a future
-      // pass detect "status changed but never notified" and retry —
-      // worth adding before this runs unattended in production.
+      // Left with notifiedAt: null — see NotificationService.retryMissedNotifications
+    }
+  }
+
+  /**
+   * Finds transactions whose status was persisted but whose webhook never
+   * confirmed as enqueued (notifiedAt is still null), and retries them.
+   * Safe to call periodically — enqueueing is idempotent by job ID, so a
+   * transaction that actually did notify successfully but failed only on
+   * the notifiedAt save afterward won't cause a duplicate delivery.
+   */
+  public static async retryMissedNotifications(): Promise<void> {
+    const { Transaction } = await import("../models/Transaction.js");
+
+    const missed = await Transaction.find({
+      status: { $in: ["confirmed", "failed", "completed"] },
+      notifiedAt: null,
+    });
+
+    if (missed.length === 0) return;
+
+    logger.info({ count: missed.length }, "Retrying missed webhook notifications");
+
+    for (const tx of missed) {
+      await this.notifyStatusChange(tx);
     }
   }
 }

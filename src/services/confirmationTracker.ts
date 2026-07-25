@@ -32,6 +32,7 @@ export class ConfirmationTracker {
     while (this.isRunning) {
       try {
         await this.checkPendingConfirmations();
+        await NotificationService.retryMissedNotifications();
       } catch (err) {
         logger.error({ err }, "Confirmation sweep failed");
       }
