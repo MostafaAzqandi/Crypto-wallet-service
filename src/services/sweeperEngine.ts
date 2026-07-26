@@ -12,6 +12,12 @@ import { Wallet as WalletModel } from "../models/Wallet.js";
 import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { logger } from "../config/logger.js";
 import { AppError } from "../utils/AppError.js";
+import { AssetConfig } from "../models/AssetConfig.js";
+
+const ERC20_ABI = [
+  "function transfer(address to, uint256 amount) returns (bool)",
+  "function balanceOf(address account) view returns (uint256)",
+];
 
 const EVM_NATIVE_CONFIG: Record<
   "ETHEREUM" | "BSC",
@@ -664,5 +670,445 @@ export class SweeperEngine {
 
     const { signature } = (await response.json()) as { signature: string };
     return signature;
+  }
+
+  public static async sweepTrc20Deposit(
+    walletId: string,
+    tokenSymbol: string,
+  ): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "TRON") {
+      throw new AppError("sweepTrc20Deposit only handles TRON wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "TRON",
+      asset: tokenSymbol,
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "No confirmed TRC20 deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const tokenConfig = await AssetConfig.findOne({
+      blockchain: "TRON",
+      symbol: tokenSymbol,
+      type: "TOKEN",
+    });
+    if (!tokenConfig?.contractAddress) {
+      throw new AppError(
+        `No AssetConfig found for ${tokenSymbol} on TRON`,
+        404,
+      );
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+    if (!hotWalletAddress)
+      throw new AppError("HOT_WALLET_ADDRESS_TRON is not configured", 500);
+
+    const tronWeb = new TronWeb({ fullHost: process.env.TRON_RPC_URL });
+    const contract = await tronWeb.contract().at(tokenConfig.contractAddress);
+    // const tokenBalance: bigint = await contract
+    //   .balanceOf(wallet.address)
+    //   .call();
+    const tokenBalance: bigint = await contract.balanceOf(wallet.address).call({
+      from: wallet.address,
+    });
+    if (tokenBalance === 0n) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "Nothing to sweep - zero TRC20 balance",
+      );
+      return;
+    }
+
+    // TRC20 transfers consume energy, not bandwidth alone. A deposit
+    // address with no delegated/staked energy pays for it in burned TRX
+    // instead — checking real energy availability requires
+    // getAccountResources; for a first pass, seed a flat TRX buffer
+    // whenever the account has none, rather than modeling exact energy
+    // cost precisely.
+    const energyBufferSun = 15_000_000; // ~15 TRX, comfortably covers one TRC20 transfer burned as bandwidth/energy fallback
+    const trxBalance = await tronWeb.trx.getBalance(wallet.address);
+
+    if (trxBalance < energyBufferSun) {
+      logger.info(
+        { address: wallet.address, trxBalance },
+        "Seeding TRX before TRC20 sweep (covers energy/bandwidth fallback cost)",
+      );
+      await this.seedTronNative(
+        wallet.address,
+        energyBufferSun - trxBalance,
+        tronWeb,
+        hotWalletAddress,
+      );
+    }
+
+    const unsignedTx = await tronWeb.transactionBuilder.triggerSmartContract(
+      tokenConfig.contractAddress,
+      "transfer(address,uint256)",
+      {},
+      [
+        { type: "address", value: hotWalletAddress },
+        { type: "uint256", value: tokenBalance.toString() },
+      ],
+      wallet.address,
+    );
+
+    logger.info(
+      {
+        address: wallet.address,
+        tokenSymbol,
+        tokenBalance: tokenBalance.toString(),
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for TRC20 sweep",
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "TRON",
+          derivationIndex: wallet.derivationIndex,
+          unsignedTx: JSON.stringify(unsignedTx.transaction),
+        }),
+      },
+    );
+
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+    const parsedSignedTx = JSON.parse(signedTx);
+
+    const broadcastResult =
+      await tronWeb.trx.sendRawTransaction(parsedSignedTx);
+    if (!broadcastResult.result) {
+      throw new AppError(
+        `TRC20 broadcast failed: ${JSON.stringify(broadcastResult)}`,
+        500,
+      );
+    }
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "TRC20 sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  private static async seedTronNative(
+    depositAddress: string,
+    amountSun: number,
+    tronWeb: InstanceType<typeof TronWeb>,
+    hotWalletAddress: string,
+  ): Promise<void> {
+    const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
+      depositAddress,
+      amountSun,
+      hotWalletAddress,
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "TRON",
+          derivationIndex: -1,
+          unsignedTx: JSON.stringify(unsignedTx),
+        }),
+      },
+    );
+
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+
+    const broadcastResult = await tronWeb.trx.sendRawTransaction(
+      JSON.parse(signedTx),
+    );
+    if (!broadcastResult.result) {
+      throw new AppError(
+        `TRX seeding broadcast failed: ${JSON.stringify(broadcastResult)}`,
+        500,
+      );
+    }
+    logger.info(
+      { depositAddress, seedTxHash: broadcastResult.txid },
+      "TRX seeding transaction broadcast",
+    );
+  }
+
+  public static async sweepErc20Deposit(
+    walletId: string,
+    blockchain: "ETHEREUM" | "BSC",
+    tokenSymbol: string,
+  ): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== blockchain) {
+      throw new AppError(
+        `Wallet is on ${wallet.blockchain}, not ${blockchain}`,
+        400,
+      );
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain,
+      asset: tokenSymbol,
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "No confirmed token deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const tokenConfig = await AssetConfig.findOne({
+      blockchain,
+      symbol: tokenSymbol,
+      type: "TOKEN",
+    });
+    if (!tokenConfig?.contractAddress) {
+      throw new AppError(
+        `No AssetConfig found for ${tokenSymbol} on ${blockchain}`,
+        404,
+      );
+    }
+
+    const { rpcEnvVar, hotWalletEnvVar } = EVM_NATIVE_CONFIG[blockchain];
+    const rpcUrl = process.env[rpcEnvVar];
+    const hotWalletAddress = process.env[hotWalletEnvVar];
+    if (!rpcUrl) throw new AppError(`${rpcEnvVar} is not configured`, 500);
+    if (!hotWalletAddress)
+      throw new AppError(`${hotWalletEnvVar} is not configured`, 500);
+
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const tokenContract = new ethers.Contract(
+      tokenConfig.contractAddress,
+      ERC20_ABI,
+      provider,
+    );
+
+    const tokenBalance: bigint = await tokenContract.balanceOf(wallet.address);
+    if (tokenBalance === 0n) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "Nothing to sweep — zero token balance",
+      );
+      return;
+    }
+
+    const feeData = await provider.getFeeData();
+    const maxFeePerGas =
+      feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
+    const maxPriorityFeePerGas =
+      feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
+    const transferGasLimit = tokenConfig.estimatedGasLimit
+      ? BigInt(tokenConfig.estimatedGasLimit)
+      : 65000n;
+    const requiredNativeForGas = transferGasLimit * maxFeePerGas;
+
+    const nativeBalance = await provider.getBalance(wallet.address);
+    if (nativeBalance < requiredNativeForGas) {
+      logger.info(
+        {
+          address: wallet.address,
+          nativeBalance: nativeBalance.toString(),
+          requiredNativeForGas: requiredNativeForGas.toString(),
+        },
+        "Seeding gas before token sweep",
+      );
+      await this.seedEvmNativeGas(
+        blockchain,
+        wallet.address,
+        requiredNativeForGas - nativeBalance,
+        provider,
+        hotWalletAddress,
+      );
+    }
+
+    const nonce = await provider.getTransactionCount(wallet.address, "pending");
+    const network = await provider.getNetwork();
+    const transferData = tokenContract.interface.encodeFunctionData(
+      "transfer",
+      [hotWalletAddress, tokenBalance],
+    );
+
+    const unsignedTx = ethers.Transaction.from({
+      to: tokenConfig.contractAddress,
+      data: transferData,
+      value: 0n,
+      gasLimit: transferGasLimit,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+      chainId: network.chainId,
+      type: 2,
+    });
+
+    logger.info(
+      {
+        address: wallet.address,
+        blockchain,
+        tokenSymbol,
+        tokenBalance: tokenBalance.toString(),
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for token sweep",
+    );
+
+    const signedTx = await this.requestEvmVaultSignature(
+      blockchain,
+      wallet.derivationIndex,
+      unsignedTx.unsignedSerialized,
+    );
+    this.assertEvmSignerMatches(signedTx, wallet.address);
+
+    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    logger.info(
+      {
+        address: wallet.address,
+        tokenSymbol,
+        sweepTxHash: broadcastResult.hash,
+      },
+      "Token sweep transaction broadcast",
+    );
+    await broadcastResult.wait();
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+  public static async sweepBep20Deposit(
+    walletId: string,
+    tokenSymbol: string,
+  ): Promise<void> {
+    return this.sweepErc20Deposit(walletId, "BSC", tokenSymbol);
+  }
+  private static async seedEvmNativeGas(
+    blockchain: "ETHEREUM" | "BSC",
+    depositAddress: string,
+    amount: bigint,
+    provider: ethers.JsonRpcProvider,
+    hotWalletAddress: string,
+  ): Promise<void> {
+    const feeData = await provider.getFeeData();
+    const gasLimit = 21000n;
+    const maxFeePerGas =
+      feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
+    const maxPriorityFeePerGas =
+      feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
+
+    const nonce = await provider.getTransactionCount(
+      hotWalletAddress,
+      "pending",
+    );
+    const network = await provider.getNetwork();
+
+    const unsignedTx = ethers.Transaction.from({
+      to: depositAddress,
+      value: amount,
+      gasLimit,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+      chainId: network.chainId,
+      type: 2,
+    });
+
+    const signedTx = await this.requestEvmVaultSignature(
+      blockchain,
+      -1,
+      unsignedTx.unsignedSerialized,
+    );
+    this.assertEvmSignerMatches(signedTx, hotWalletAddress);
+
+    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    logger.info(
+      { depositAddress, blockchain, seedTxHash: broadcastResult.hash },
+      "Gas seeding transaction broadcast",
+    );
+    await broadcastResult.wait(); // must confirm before the token transfer can use this gas
+  }
+
+  private static async requestEvmVaultSignature(
+    blockchain: string,
+    derivationIndex: number,
+    unsignedTx: string,
+  ): Promise<string> {
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({ blockchain, derivationIndex, unsignedTx }),
+      },
+    );
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+    return signedTx;
+  }
+
+  private static assertEvmSignerMatches(
+    signedTx: string,
+    expectedAddress: string,
+  ): void {
+    const recoveredSender = ethers.Transaction.from(signedTx).from;
+    if (recoveredSender?.toLowerCase() !== expectedAddress.toLowerCase()) {
+      throw new AppError(
+        `Signature mismatch: expected ${expectedAddress}, got ${recoveredSender}`,
+        500,
+      );
+    }
   }
 }

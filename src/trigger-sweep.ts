@@ -5,7 +5,7 @@ dotenv.config();
 
 async function mmd() {
   await connectDatabase();
-  await SweeperEngine.sweepTonDeposit("6a6232ae04698108878caf34");
+  await SweeperEngine.sweepBep20Deposit("6a65b3f154e410ee6b9fa7d4",  "USDT");
   process.exit(0);
 }
 mmd();

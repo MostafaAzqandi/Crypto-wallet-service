@@ -24,7 +24,8 @@ export const webhookQueue = new Queue<IWebhookPayload>("wallet-webhooks", {
 export async function queueDepositWebhook(
   payload: IWebhookPayload,
 ): Promise<void> {
-  // Deduplicates multiple delivery attempts of the exact same deposit
-  const jobName =`${payload.status}-${payload.blockchain}-${payload.txHash}-${payload.address}` // `deposit-${payload.blockchain}-${payload.txHash}-${payload.address}`;
-  await webhookQueue.add(jobName, payload, { jobId: jobName });
+  // Deduplicates multiple delivery attempts of the exact same deposit event
+  const jobId = `${payload.status}-${payload.blockchain}-${payload.asset}-${payload.txHash}-${payload.address}-${payload.logIndex}`;
+
+  await webhookQueue.add("notify-exchange", payload, { jobId });
 }
