@@ -56,7 +56,7 @@ export class SweeperEngine {
     }
 
     // Gate everything on this system having actually recorded at least one
-    // deposit for this address — never sweep purely off live chain balance.
+    // deposit for this address - never sweep purely off live chain balance.
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain,
@@ -237,7 +237,7 @@ export class SweeperEngine {
 
     // TRON's account-level fee is bandwidth-based, not fixed like EVM gas.
     // A safe fixed buffer avoids needing to model bandwidth precisely for
-    // a first pass — revisit with real bandwidth estimation if this proves
+    // a first pass - revisit with real bandwidth estimation if this proves
     // too conservative or transactions start failing for insufficient fee.
     const feeBufferSun = 1_000_000; // 1 TRX, comfortably covers a simple transfer
     if (balanceSun <= feeBufferSun) {
@@ -250,7 +250,7 @@ export class SweeperEngine {
 
     const sweepAmountSun = balanceSun - feeBufferSun;
 
-    // Build the unsigned transaction via TRON's own RPC — there's no
+    // Build the unsigned transaction via TRON's own RPC - there's no
     // client-side tx-building library the way ethers builds EVM txs.
     const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
       hotWalletAddress,
@@ -330,7 +330,7 @@ export class SweeperEngine {
     }
 
     // Gate everything on this system having actually recorded deposits for
-    // this address — never discover funds purely from chain state.
+    // this address - never discover funds purely from chain state.
     const eligibleDeposits = await TransactionModel.find({
       address: wallet.address,
       blockchain: "BITCOIN",
@@ -350,7 +350,7 @@ export class SweeperEngine {
       throw new AppError("HOT_WALLET_ADDRESS_BITCOIN is not configured", 500);
     }
 
-    // Verify each recorded deposit is still an unspent output — Alchemy's
+    // Verify each recorded deposit is still an unspent output - Alchemy's
     // Bitcoin API has no scantxoutset/address-index, so we check exactly the
     // outputs our own records point to, rather than discovering UTXOs blind.
     const utxos: { txid: string; vout: number; valueSats: number }[] = [];
@@ -385,7 +385,7 @@ export class SweeperEngine {
       return;
     }
 
-    const network = bitcoin.networks.testnet; // matches BITCOIN_XPUB's coin type (1') — see generate-test-keys-btc.mjs
+    const network = bitcoin.networks.testnet; // matches BITCOIN_XPUB's coin type (1') - see generate-test-keys-btc.mjs
     const psbt = new bitcoin.Psbt({ network });
 
     let totalInputSats = 0n;
@@ -401,7 +401,7 @@ export class SweeperEngine {
       });
     }
 
-    // Rough fee estimate — swap for a real estimatesmartfee call before
+    // Rough fee estimate - swap for a real estimatesmartfee call before
     // trusting this beyond testnet.
     const feeRateSatPerVByte = 10n;
     const estimatedVBytes = BigInt(110 + (utxos.length - 1) * 68);
@@ -515,7 +515,7 @@ export class SweeperEngine {
     }
 
     // No on-chain transfer: TON_MASTER_ADDRESS already IS the hot wallet for
-    // this chain — every user deposits directly into it via memo. "Sweeping"
+    // this chain - every user deposits directly into it via memo. "Sweeping"
     // here is purely the bookkeeping transition to completed, so TON behaves
     // consistently with every other chain's status lifecycle rather than
     // staying stuck at "confirmed" forever.
@@ -579,7 +579,7 @@ export class SweeperEngine {
       return;
     }
 
-    // No gas-seeding needed — the hot wallet pays the fee as feePayer,
+    // No gas-seeding needed - the hot wallet pays the fee as feePayer,
     // the deposit address only authorizes the transfer of its own balance.
     // Sweep the full balance; rent-exemption isn't a concern here since a
     // plain system account is allowed to go to exactly 0.
@@ -731,7 +731,7 @@ export class SweeperEngine {
 
     // TRC20 transfers consume energy, not bandwidth alone. A deposit
     // address with no delegated/staked energy pays for it in burned TRX
-    // instead — checking real energy availability requires
+    // instead - checking real energy availability requires
     // getAccountResources; for a first pass, seed a flat TRX buffer
     // whenever the account has none, rather than modeling exact energy
     // cost precisely.
@@ -739,6 +739,11 @@ export class SweeperEngine {
     const trxBalance = await tronWeb.trx.getBalance(wallet.address);
 
     if (trxBalance < energyBufferSun) {
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "seeding_gas" } },
+      );
+
       logger.info(
         { address: wallet.address, trxBalance },
         "Seeding TRX before TRC20 sweep (covers energy/bandwidth fallback cost)",
@@ -748,6 +753,13 @@ export class SweeperEngine {
         energyBufferSun - trxBalance,
         tronWeb,
         hotWalletAddress,
+      );
+
+      // Seeding succeeded — revert to confirmed so the eligibility query for
+      // the actual TRC20 transfer that follows still finds these records.
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "confirmed" } },
       );
     }
 
@@ -930,7 +942,7 @@ export class SweeperEngine {
     if (tokenBalance === 0n) {
       logger.info(
         { address: wallet.address, tokenSymbol },
-        "Nothing to sweep — zero token balance",
+        "Nothing to sweep - zero token balance",
       );
       return;
     }
@@ -947,6 +959,11 @@ export class SweeperEngine {
 
     const nativeBalance = await provider.getBalance(wallet.address);
     if (nativeBalance < requiredNativeForGas) {
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "seeding_gas" } },
+      );
+
       logger.info(
         {
           address: wallet.address,
@@ -962,8 +979,15 @@ export class SweeperEngine {
         provider,
         hotWalletAddress,
       );
-    }
 
+      // Seeding succeeded — revert to confirmed so the eligibility query below
+      // (which filters on "confirmed") still finds these records for the
+      // actual token transfer that follows.
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "confirmed" } },
+      );
+    }
     const nonce = await provider.getTransactionCount(wallet.address, "pending");
     const network = await provider.getNetwork();
     const transferData = tokenContract.interface.encodeFunctionData(

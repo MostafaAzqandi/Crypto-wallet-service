@@ -1,4 +1,3 @@
-// src/services/sweepScheduler.ts
 import { Wallet } from "../models/Wallet.js";
 import { Transaction } from "../models/Transaction.js";
 import { AssetConfig } from "../models/AssetConfig.js";
@@ -26,10 +25,7 @@ export class SweepScheduler {
     if (process.env.SWEEPER_MODE === "scheduled") {
       return Number(process.env.SWEEP_INTERVAL_MS) || 4 * 60 * 60 * 1000; // primary trigger — every 4h by default
     }
-    // Event mode: this becomes a catch-up safety net, not the primary
-    // trigger — runs less urgently, just often enough to recover anything
-    // the inline event-mode trigger missed.
-    return Number(process.env.SWEEP_CATCHUP_INTERVAL_MS) || 30 * 60 * 1000; // 30 min default
+    return Number(process.env.SWEEP_CATCHUP_INTERVAL_MS) || 30 * 60 * 1000; // event mode: catch-up net, 30 min default
   }
 
   public start(): void {
@@ -55,13 +51,32 @@ export class SweepScheduler {
   }
 
   private async runSweepPass(): Promise<void> {
-    const confirmedTxs = await Transaction.find({ status: "confirmed" });
-    if (confirmedTxs.length === 0) return;
+    const stuckThresholdMs = Number(process.env.SEEDING_GAS_STUCK_THRESHOLD_MS) || 15 * 60 * 1000; // 15 min
+    const stuckCutoff = new Date(Date.now() - stuckThresholdMs);
 
-    // Group by wallet, respecting each asset's minSweepThreshold before
-    // even attempting a sweep — avoids a wasted call for dust deposits.
-    const byWallet = new Map<string, typeof confirmedTxs>();
-    for (const tx of confirmedTxs) {
+    // "confirmed" is the normal, ready-to-sweep state. A "seeding_gas"
+    // record older than the threshold means a prior sweep attempt started
+    // seeding and never completed (crash, network failure, expired tx) —
+    // treat it as retry-eligible rather than permanently stuck.
+    const eligibleTxs = await Transaction.find({
+      $or: [
+        { status: "confirmed" },
+        { status: "seeding_gas", updatedAt: { $lt: stuckCutoff } },
+      ],
+    });
+
+    if (eligibleTxs.length === 0) return;
+
+    const stuckCount = eligibleTxs.filter((tx) => tx.status === "seeding_gas").length;
+    if (stuckCount > 0) {
+      logger.warn({ stuckCount }, "Found deposits stuck in seeding_gas past threshold — attempting retry");
+    }
+
+    // Group by wallet+asset, respecting each asset's minSweepThreshold
+    // before even attempting a sweep — avoids a wasted call for dust
+    // deposits.
+    const byWallet = new Map<string, typeof eligibleTxs>();
+    for (const tx of eligibleTxs) {
       const key = `${tx.blockchain}:${tx.address}:${tx.asset}`;
       const list = byWallet.get(key) ?? [];
       list.push(tx);
@@ -75,7 +90,7 @@ export class SweepScheduler {
         logger.error({ key }, "Malformed sweep group key — skipping");
         continue;
       }
-      const blockchain = blockchainRaw; // now narrowed to Blockchain, no cast needed
+      const blockchain = blockchainRaw; // narrowed to Blockchain
 
       const config = await AssetConfig.findOne({ blockchain, symbol: asset });
       const total = txs.reduce((sum, tx) => sum + parseFloat(tx.amount), 0);
