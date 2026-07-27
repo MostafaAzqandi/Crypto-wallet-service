@@ -16,7 +16,7 @@ export class DepositService {
    * @param asset The asset symbol (e.g., "USDT", "SOL", "ETH")
    * @param logIndex Unique position in block/tx (prevents duplicate runs for multi-transfer transactions)
    * @param blockNumber Chronological block height (optional for account-polling networks like Solana & TON)
-   * @param memo Disambiguates users sharing one on-chain address (TON only — every other chain omits this)
+   * @param memo Disambiguates users sharing one on-chain address (TON only - every other chain omits this)
    */
   public static async processDeposit(
     blockchain: Blockchain,
@@ -35,7 +35,7 @@ export class DepositService {
     try {
       // Verify recipient wallet exists in our system.
       // For memo-based chains (TON), the address alone is shared across every
-      // user — memo is the actual disambiguator, and MUST be included in the
+      // user - memo is the actual disambiguator, and MUST be included in the
       // lookup or this will silently match an arbitrary wallet on that address.
       const walletQuery: Record<string, unknown> = {
         address: normalizedAddress,

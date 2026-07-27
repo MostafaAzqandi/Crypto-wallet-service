@@ -11,7 +11,7 @@ export const validate = (schema: ZodSchema) => {
       return next(new AppError(message, 400));
     }
 
-    // Replace req.body with the parsed/validated data — strips any extra
+    // Replace req.body with the parsed/validated data - strips any extra
     // unexpected fields and gives downstream code the correctly-typed shape.
     req.body = result.data;
     next();

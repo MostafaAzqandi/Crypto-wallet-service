@@ -167,7 +167,7 @@ export class TonScanner implements IBlockchainScanner {
           if (!memo) {
             logger.warn(
               { address, txHash },
-              "TON native deposit has no memo — cannot attribute to a user, skipping",
+              "TON native deposit has no memo - cannot attribute to a user, skipping",
             );
             return;
           }
@@ -183,7 +183,7 @@ export class TonScanner implements IBlockchainScanner {
             amount,
             nativeConfig.symbol,
             0,
-            undefined, // blockNumber — not applicable to TON
+            undefined, // blockNumber - not applicable to TON
             memo,
           );
         }
@@ -203,7 +203,7 @@ export class TonScanner implements IBlockchainScanner {
     try {
       const decoded = Buffer.from(rawBase64, "base64");
       // Simple text comments are prefixed with a 4-byte 0x00000000 opcode
-      // per TON's comment convention — strip it if present.
+      // per TON's comment convention - strip it if present.
       const hasOpcodePrefix =
         decoded.length >= 4 && decoded.readUInt32BE(0) === 0;
       const textBuffer = hasOpcodePrefix ? decoded.subarray(4) : decoded;
@@ -233,7 +233,7 @@ export class TonScanner implements IBlockchainScanner {
         if (!memo) {
           logger.warn(
             { address, txHash },
-            "TON Jetton deposit has no memo — cannot attribute to a user, skipping",
+            "TON Jetton deposit has no memo - cannot attribute to a user, skipping",
           );
           continue;
         }

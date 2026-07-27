@@ -175,7 +175,7 @@ export class WalletService {
       poolWallet = await this.replenishAndAllocate(userId);
     }
 
-    // Mirror the allocation into Wallet — this is what DepositService and
+    // Mirror the allocation into Wallet - this is what DepositService and
     // every read-endpoint query against, not SolanaPool directly.
     try {
       await Wallet.create({
@@ -187,7 +187,7 @@ export class WalletService {
     } catch (dbError: any) {
       if (dbError.code === 11000) {
         // A Wallet already exists for this user+chain (race with another
-        // concurrent request) — the SolanaPool row we just claimed is now
+        // concurrent request) - the SolanaPool row we just claimed is now
         // orphaned as allocated-but-unlinked. Not ideal, but safe: return
         // the existing wallet's address rather than the one we just claimed.
         const existing = await Wallet.findOne({ userId, blockchain: "SOLANA" });
@@ -221,7 +221,7 @@ export class WalletService {
     });
 
     if (!lockAcquired) {
-      // Someone else is already replenishing — wait briefly and retry the allocation
+      // Someone else is already replenishing - wait briefly and retry the allocation
       // instead of also calling the Vault ourselves.
       await new Promise((r) => setTimeout(r, 2000));
       const poolWallet = await SolanaPool.findOneAndUpdate(

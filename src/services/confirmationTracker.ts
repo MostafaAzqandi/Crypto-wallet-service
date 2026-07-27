@@ -304,7 +304,7 @@ export class ConfirmationTracker {
 
     logger.info(
       { txHash: tx.txHash, blockchain: tx.blockchain },
-      "Confirmed — triggering event-mode sweep",
+      "Confirmed - triggering event-mode sweep",
     );
 
     const wallet = await Wallet.findOne({
@@ -315,7 +315,7 @@ export class ConfirmationTracker {
     if (!wallet) {
       logger.warn(
         { txHash: tx.txHash, address: tx.address, blockchain: tx.blockchain },
-        "No wallet found for confirmed deposit — cannot sweep",
+        "No wallet found for confirmed deposit - cannot sweep",
       );
       return;
     }

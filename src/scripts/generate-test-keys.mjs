@@ -23,7 +23,7 @@
 // console.log("\nAccount xpub (main app's ETHEREUM_XPUB):");
 // console.log(account.neuter().extendedKey);
 
-// scripts/generate-test-keys.mjs — same fromSeed-based fix as before, TRON's account path this time
+// scripts/generate-test-keys.mjs - same fromSeed-based fix as before, TRON's account path this time
 // import { Mnemonic, HDNodeWallet, randomBytes } from "ethers";
 
 // const mnemonic = "abuse thumb blush beyond three bright arrow upgrade smile crowd leg run";
@@ -80,10 +80,10 @@ const seedBuffer = Buffer.from(seedHex.slice(2), "hex");
 // what AddressService/the Vault mock's BTC signing branch use
 const root = bip32.fromSeed(seedBuffer, network);
 
-// BIP84 (native segwit), coin type 1' for testnet/regtest — 0' is mainnet only
+// BIP84 (native segwit), coin type 1' for testnet/regtest - 0' is mainnet only
 const account = root.derivePath("84'/1'/0'");
 
-console.log("Mnemonic (Vault-mock only — NEVER put this in the main app's .env):");
+console.log("Mnemonic (Vault-mock only - NEVER put this in the main app's .env):");
 console.log(mnemonic.phrase);
 console.log("\nAccount xpub (goes in main app's BITCOIN_XPUB):");
 console.log(account.neuterPubOnly ? account.neuterPubOnly().toBase58() : account.neutered().toBase58());

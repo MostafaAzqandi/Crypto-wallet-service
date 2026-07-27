@@ -23,7 +23,7 @@ export class SweepScheduler {
 
   private resolveInterval(): number {
     if (process.env.SWEEPER_MODE === "scheduled") {
-      return Number(process.env.SWEEP_INTERVAL_MS) || 4 * 60 * 60 * 1000; // primary trigger — every 4h by default
+      return Number(process.env.SWEEP_INTERVAL_MS) || 4 * 60 * 60 * 1000; // primary trigger - every 4h by default
     }
     return Number(process.env.SWEEP_CATCHUP_INTERVAL_MS) || 30 * 60 * 1000; // event mode: catch-up net, 30 min default
   }
@@ -56,7 +56,7 @@ export class SweepScheduler {
 
     // "confirmed" is the normal, ready-to-sweep state. A "seeding_gas"
     // record older than the threshold means a prior sweep attempt started
-    // seeding and never completed (crash, network failure, expired tx) —
+    // seeding and never completed (crash, network failure, expired tx) -
     // treat it as retry-eligible rather than permanently stuck.
     const eligibleTxs = await Transaction.find({
       $or: [
@@ -69,11 +69,11 @@ export class SweepScheduler {
 
     const stuckCount = eligibleTxs.filter((tx) => tx.status === "seeding_gas").length;
     if (stuckCount > 0) {
-      logger.warn({ stuckCount }, "Found deposits stuck in seeding_gas past threshold — attempting retry");
+      logger.warn({ stuckCount }, "Found deposits stuck in seeding_gas past threshold - attempting retry");
     }
 
     // Group by wallet+asset, respecting each asset's minSweepThreshold
-    // before even attempting a sweep — avoids a wasted call for dust
+    // before even attempting a sweep - avoids a wasted call for dust
     // deposits.
     const byWallet = new Map<string, typeof eligibleTxs>();
     for (const tx of eligibleTxs) {
@@ -87,7 +87,7 @@ export class SweepScheduler {
       const [blockchainRaw, address, asset] = key.split(":");
 
       if (!isBlockchain(blockchainRaw)) {
-        logger.error({ key }, "Malformed sweep group key — skipping");
+        logger.error({ key }, "Malformed sweep group key - skipping");
         continue;
       }
       const blockchain = blockchainRaw; // narrowed to Blockchain

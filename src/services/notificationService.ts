@@ -26,14 +26,14 @@ export class NotificationService {
         { err, txHash: tx.txHash, status: tx.status },
         "Webhook enqueue failed - notification may be missing",
       );
-      // Left with notifiedAt: null — see NotificationService.retryMissedNotifications
+      // Left with notifiedAt: null - see NotificationService.retryMissedNotifications
     }
   }
 
   /**
    * Finds transactions whose status was persisted but whose webhook never
    * confirmed as enqueued (notifiedAt is still null), and retries them.
-   * Safe to call periodically — enqueueing is idempotent by job ID, so a
+   * Safe to call periodically - enqueueing is idempotent by job ID, so a
    * transaction that actually did notify successfully but failed only on
    * the notifiedAt save afterward won't cause a duplicate delivery.
    */

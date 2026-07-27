@@ -71,7 +71,7 @@ const seedRedisAddressCache = async (): Promise<void> => {
 
   for (const [blockchain, addresses] of byChain) {
     const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
-    // sAdd accepts an array — one round trip per chain instead of one per address
+    // sAdd accepts an array - one round trip per chain instead of one per address
     await redisClient.sAdd(cacheKey, addresses);
     logger.info(
       { blockchain, count: addresses.length },

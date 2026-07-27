@@ -30,7 +30,7 @@ const assetsToSeed: IAssetConfig[] = [
     blockchain: "ETHEREUM",
     type: "TOKEN",
     // NOTE: this is the mainnet USDT contract. Real Sepolia transactions will
-    // never reference it — swap in a Sepolia-deployed test token's address
+    // never reference it - swap in a Sepolia-deployed test token's address
     // if you need to exercise ERC20 detection against real testnet data.
     contractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7",
     decimals: 6,
@@ -41,7 +41,7 @@ const assetsToSeed: IAssetConfig[] = [
     symbol: "USDC",
     blockchain: "ETHEREUM",
     type: "TOKEN",
-    // NOTE: mainnet address — same caveat as USDT above.
+    // NOTE: mainnet address - same caveat as USDT above.
     contractAddress: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
     decimals: 6,
     minSweepThreshold: "10.0",
@@ -61,7 +61,7 @@ const assetsToSeed: IAssetConfig[] = [
     symbol: "USDT",
     blockchain: "BSC",
     type: "TOKEN",
-    // NOTE: mainnet address — same caveat as ETHEREUM USDT above.
+    // NOTE: mainnet address - same caveat as ETHEREUM USDT above.
     contractAddress: "0x55d398326f99059ff775485246999027b3197955",
     decimals: 18, // BEP20 USDT uses 18 decimals, unlike ERC20 USDT's 6
     minSweepThreshold: "5.0",
@@ -81,7 +81,7 @@ const assetsToSeed: IAssetConfig[] = [
     symbol: "USDT",
     blockchain: "TRON",
     type: "TOKEN",
-    // TRON addresses are Base58 and case-sensitive — the AssetConfig schema's
+    // TRON addresses are Base58 and case-sensitive - the AssetConfig schema's
     // contractAddress setter only lowercases EVM_CHAINS, so this casing is
     // preserved correctly as of the fixed schema.
     contractAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",

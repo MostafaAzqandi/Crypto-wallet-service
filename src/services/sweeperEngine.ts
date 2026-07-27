@@ -755,7 +755,7 @@ export class SweeperEngine {
         hotWalletAddress,
       );
 
-      // Seeding succeeded — revert to confirmed so the eligibility query for
+      // Seeding succeeded - revert to confirmed so the eligibility query for
       // the actual TRC20 transfer that follows still finds these records.
       await TransactionModel.updateMany(
         { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -980,7 +980,7 @@ export class SweeperEngine {
         hotWalletAddress,
       );
 
-      // Seeding succeeded — revert to confirmed so the eligibility query below
+      // Seeding succeeded - revert to confirmed so the eligibility query below
       // (which filters on "confirmed") still finds these records for the
       // actual token transfer that follows.
       await TransactionModel.updateMany(
