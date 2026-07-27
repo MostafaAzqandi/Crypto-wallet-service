@@ -148,6 +148,12 @@ export class TronScanner implements IBlockchainScanner {
     // Native TRX Transfers
     if (contractType === "TransferContract") {
       try {
+        const fromAddressBase58 = this.convertHexToBase58(value.owner_address);
+        const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+        if (fromAddressBase58 === hotWalletAddress) {
+          return; // internal seeding transfer, not a customer deposit
+        }
+
         const toAddressBase58 = this.convertHexToBase58(value.to_address);
         const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
         const isTracked = await redisClient.sIsMember(

@@ -1,8 +1,11 @@
 import { ethers } from "ethers";
 import { Connection } from "@solana/web3.js";
 import { TronWeb } from "tronweb";
+import { Wallet } from "../models/Wallet.js";
+import { ISweepPayload } from "../types/index.js";
 import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { NotificationService } from "./notificationService.js";
+import { SweepDispatcher } from "./sweepDispatcher.js";
 import { logger } from "../config/logger.js";
 import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
 
@@ -99,7 +102,7 @@ export class ConfirmationTracker {
       const confirmations = currentBlock - tx.blockNumber + 1;
       if (confirmations < required) continue;
 
-      // Re-verify on-chain before trusting block-depth alone — cheap
+      // Re-verify on-chain before trusting block-depth alone - cheap
       // insurance against a reorg that replaced this tx.
       const receipt = await provider.getTransactionReceipt(tx.txHash);
       if (!receipt || receipt.status !== 1) {
@@ -117,6 +120,7 @@ export class ConfirmationTracker {
       }
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
     }
   }
 
@@ -160,6 +164,7 @@ export class ConfirmationTracker {
       }
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
     }
   }
 
@@ -193,6 +198,7 @@ export class ConfirmationTracker {
       }
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
     }
   }
 
@@ -202,7 +208,7 @@ export class ConfirmationTracker {
 
     const connection = new Connection(rpcUrl, "confirmed");
 
-    // Filter out anything that isn't shaped like a real Solana signature —
+    // Filter out anything that isn't shaped like a real Solana signature -
     // one malformed entry throws for the entire batch otherwise.
     const validTxs = txs.filter((tx) =>
       this.isPlausibleSolanaSignature(tx.txHash),
@@ -227,7 +233,7 @@ export class ConfirmationTracker {
       );
       statuses = result.value;
     } catch (err) {
-      // Batch call itself failed for some other reason — fall back to
+      // Batch call itself failed for some other reason - fall back to
       // checking one at a time so a single bad request doesn't block everyone.
       logger.warn(
         { err },
@@ -268,6 +274,7 @@ export class ConfirmationTracker {
 
         await tx.save();
         await NotificationService.notifyStatusChange(tx);
+        await this.triggerEventModeSweepIfEligible(tx);
       }
     }
   }
@@ -287,6 +294,37 @@ export class ConfirmationTracker {
       logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
     }
+  }
+  private async triggerEventModeSweepIfEligible(tx: any): Promise<void> {
+    if (tx.status !== "confirmed" || process.env.SWEEPER_MODE !== "event") {
+      return;
+    }
+
+    logger.info(
+      { txHash: tx.txHash, blockchain: tx.blockchain },
+      "Confirmed — triggering event-mode sweep",
+    );
+
+    const wallet = await Wallet.findOne({
+      blockchain: tx.blockchain,
+      address: tx.address,
+    });
+
+    if (!wallet) {
+      logger.warn(
+        { txHash: tx.txHash, address: tx.address, blockchain: tx.blockchain },
+        "No wallet found for confirmed deposit — cannot sweep",
+      );
+      return;
+    }
+
+    await SweepDispatcher.sweep({
+      wallet,
+      blockchain: tx.blockchain,
+      asset: tx.asset,
+      amount: parseFloat(tx.amount),
+    } satisfies ISweepPayload);
   }
 }

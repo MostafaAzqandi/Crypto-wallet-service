@@ -1,13 +1,11 @@
+import { Types } from "mongoose";
+
 /**
  * Core supported blockchain networks in Phase 1
  */
-export type Blockchain =
-  | "ETHEREUM"
-  | "BSC"
-  | "TRON"
-  | "BITCOIN"
-  | "SOLANA"
-  | "TON";
+export const BLOCKCHAIN_VALUES = ["ETHEREUM", "BSC", "TRON", "BITCOIN", "SOLANA", "TON"] as const;
+
+export type Blockchain = (typeof BLOCKCHAIN_VALUES)[number];
 
 export const EVM_CHAINS: readonly Blockchain[] = ["ETHEREUM", "BSC"];
 /**
@@ -44,7 +42,19 @@ export interface IWebhookPayload {
   amount: string;
   asset: string;
   blockNumber?: number;
-  status: TransactionStatus
+  status: TransactionStatus;
+}
+/**
+ * Sweep Payload
+ */
+export interface ISweepPayload {
+  wallet: {
+    _id: Types.ObjectId | string;
+    blockchain: Blockchain;
+  };
+  blockchain: Blockchain;
+  asset: string;
+  amount?: number;
 }
 
 /**

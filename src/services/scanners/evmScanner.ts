@@ -127,6 +127,17 @@ export class EvmScanner implements IBlockchainScanner {
   private async checkNativeDeposit(tx: TransactionResponse): Promise<void> {
     if (!tx.to || tx.value === 0n) return;
 
+    // Internal gas-seeding transfer from our own hot wallet — not a
+    // customer deposit, must never be ingested as one.
+    const hotWalletEnvVar =
+      this.blockchain === "BSC"
+        ? "HOT_WALLET_ADDRESS_BSC"
+        : "HOT_WALLET_ADDRESS_ETHEREUM";
+    const hotWalletAddress = process.env[hotWalletEnvVar]?.toLowerCase();
+    if (tx.from?.toLowerCase() === hotWalletAddress) {
+      return;
+    }
+
     const addressLower = tx.to.toLowerCase();
     const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
 

@@ -16,6 +16,7 @@ import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
 import "./services/queue/webhookWorker.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
+import { SweepScheduler } from "./services/sweepScheduler.js";
 dotenv.config();
 
 const confirmationTracker = new ConfirmationTracker();
@@ -96,6 +97,14 @@ const startServer = async (): Promise<void> => {
 
     // Initialize confirmationtraker
     confirmationTracker.start();
+    if (process.env.ENABLE_SWEEPERS === "true") {
+      new SweepScheduler().start();
+      logger.info({ enabled: process.env.ENABLE_SWEEPERS, mode: process.env.SWEEPER_MODE }, "Sweeper configuration");
+    } else {
+      logger.warn(
+        "ENABLE_SWEEPERS is not true - no sweeps will run, including catch-up for already-confirmed deposits",
+      );
+    }
 
     // Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {

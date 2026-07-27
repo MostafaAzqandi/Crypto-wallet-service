@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document } from "mongoose";
-import { IAssetConfig, EVM_CHAINS } from "../types/index.js"; // wherever it's currently defined
+import { IAssetConfig, EVM_CHAINS, BLOCKCHAIN_VALUES} from "../types/index.js"; // wherever it's currently defined
 
 export interface IAssetConfigDocument extends IAssetConfig, Document {}
 const AssetConfigSchema = new Schema<IAssetConfigDocument>({
@@ -11,7 +11,7 @@ const AssetConfigSchema = new Schema<IAssetConfigDocument>({
   blockchain: {
     type: String,
     required: true,
-    enum: ["ETHEREUM", "BSC", "TRON", "BITCOIN", "SOLANA", "TON"], // Enforces exact Blockchain type
+    enum: BLOCKCHAIN_VALUES
   },
   type: {
     type: String,

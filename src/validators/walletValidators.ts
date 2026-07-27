@@ -1,8 +1,5 @@
 import { z } from "zod";
-
-// Mirrors the Blockchain union in types/index.ts — keep these in sync if a
-// new chain is ever added (same discipline as EVM_CHAINS elsewhere).
-const BLOCKCHAIN_VALUES = ["ETHEREUM", "BSC", "TRON", "BITCOIN", "SOLANA", "TON"] as const;
+import {BLOCKCHAIN_VALUES} from "../types/index.js"
 
 export const depositAddressSchema = z.object({
   userId: z
