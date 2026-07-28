@@ -14,7 +14,7 @@ This is the security posture checklist for the service, mirroring the "Critical 
 |---|---|---|
 | Authentication | ✅ | API-key header (`x-api-key`) checked against a server-side secret |
 | IP whitelisting | ⚠️ | Implemented, but uses `req.ip` directly without configuring Express `trust proxy`. Needs to be revisited for whatever reverse-proxy/load-balancer topology this is deployed behind, or it will either reject legitimate traffic or become spoofable |
-| Rate limiting | ⚠️ | Implemented via `express-rate-limit` with the default in-memory store. Needs a shared store (Redis-backed) before running more than one instance of the service |
+| Rate limiting | ✅ | `express-rate-limit` now backed by `rate-limit-redis`, sharing the existing `redisClient` (node-redis's `sendCommand` passed through directly, no separate connection). Keys are namespaced under `rl:` and expire on a fixed 15-minute window per IP - state is now shared correctly across multiple instances of the service, closing the gap noted below the table. Uses the standard fixed-window algorithm (not sliding-window), which has a known boundary-burst characteristic (a client can send up to 2x the limit across a window boundary) - an accepted trade-off for an internal service-to-service API, not considered worth the added Redis operations of a sliding window here. |
 | Input validation | ✅ | Zod schema validation added on the deposit-address endpoint (`blockchain` strict enum, `userId` bounded/character-restricted string), applied via a reusable `validate` middleware. Confirmed closing the NoSQL-injection surface — `{"userId":{"$ne":null}}` is now rejected before reaching `Wallet.findOne`. **Found and fixed along the way:** `globalErrorHandler` was written early in the session but never actually mounted on the Express app (`app.use(globalErrorHandler)` was missing entirely, then briefly misplaced inside the `/health` route's callback) — every error response all session, including this validation work, was silently falling through to Express's default HTML error page instead of the custom JSON handler until this was caught and fixed. Other endpoints beyond deposit-address don't exist yet to validate (see the read-API item in `roadmap.md`). |
 | Constant-time secret comparison | ❌ | The API-key check uses a plain `!==` comparison; should use `crypto.timingSafeEqual` |
 
@@ -47,7 +47,7 @@ Before this service handles real user funds in production, the following should 
 - [x] Input validation on all endpoints (Zod/Joi schema)
 - [ ] Constant-time API key comparison
 - [ ] `trust proxy` configured correctly for the actual deployment topology
-- [ ] Rate limiting backed by a shared store (Redis)
+- [x] Rate limiting backed by a shared store (Redis)
 - [ ] Secrets management decision made and implemented (not bare env vars in production)
 - [ ] Structured logging with redaction rules
 - [ ] Wallet uniqueness bug fixed and covered by a regression test

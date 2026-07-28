@@ -3,7 +3,8 @@ import {
   getOrCreateAddress,
   listUserWallets,
 } from "../controllers/walletController.js";
-import { validateExchangeAccess, apiRateLimiter } from "../middlewares/auth.js";
+import { validateExchangeAccess} from "../middlewares/auth.js";
+import { apiRateLimiter } from "../middlewares/rateLimiter.js"
 import { validate } from "../middlewares/validate.js";
 import {
   userIdParamSchema,
