@@ -1,35 +1,50 @@
 import { Request, Response, NextFunction } from "express";
+import { AppError } from "../utils/AppError.js";
+import crypto from "crypto";
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export const validateExchangeAccess = (
   req: Request,
   res: Response,
   next: NextFunction,
 ): void => {
-  const apiKey = req.headers["x-api-key"];
-  const clientIp = req.ip || req.socket.remoteAddress;
+  const providedKey = req.headers["x-api-key"];
+  const expectedKey = process.env.INTERNAL_API_SECRET;
 
-  const EXPECTED_API_KEY = process.env.INTERNAL_API_SECRET;
-  const ALLOWED_IPS = process.env.ALLOWED_EXCHANGE_IPS?.split(",") || [
+  if (!expectedKey) {
+    return next(
+      new AppError("Server misconfiguration: INTERNAL_API_SECRET not set", 500),
+    );
+  }
+
+  if (
+    typeof providedKey !== "string" ||
+    !timingSafeEqualStrings(providedKey, expectedKey)
+  ) {
+    return next(new AppError("Unauthorized: Invalid or missing API Key.", 401));
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress;
+  const allowedIps = process.env.ALLOWED_EXCHANGE_IPS?.split(",") || [
     "127.0.0.1",
     "::1",
   ];
 
-  if (!apiKey || apiKey !== EXPECTED_API_KEY) {
-    res
-      .status(401)
-      .json({ error: "Unauthorized: Invalid or missing API Key." });
-    return;
-  }
-
   if (
     process.env.NODE_ENV !== "development" &&
     clientIp &&
-    !ALLOWED_IPS.includes(clientIp)
+    !allowedIps.includes(clientIp)
   ) {
-    res
-      .status(403)
-      .json({ error: `Forbidden: IP ${clientIp} is not whitelisted.` });
-    return;
+    return next(
+      new AppError(`Forbidden: IP ${clientIp} is not whitelisted.`, 403),
+    );
   }
 
   next();

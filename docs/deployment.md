@@ -48,7 +48,8 @@ npm start
 | Variable | Required | Purpose |
 |---|---|---|
 | `INTERNAL_API_SECRET` | Yes | Shared secret the exchange backend sends as `x-api-key` |
-| `ALLOWED_EXCHANGE_IPS` | Yes (recommended) | Comma-separated IP allowlist for callers of this API. Defaults to loopback only if unset — **make sure this is set explicitly for any non-local deployment**, and see `security.md` regarding `trust proxy` if this sits behind a load balancer |
+| `ALLOWED_EXCHANGE_IPS` | Yes (recommended) | Comma-separated IP allowlist for callers of this API. Defaults to loopback only if unset - **make sure this is set explicitly for any non-local deployment** |
+| `TRUST_PROXY` | No (deliberately unset by default) | Configures Express's trust-proxy setting so `ALLOWED_EXCHANGE_IPS` checks the real client IP correctly behind a reverse proxy/load balancer. Value depends entirely on the exchange's actual deployment topology - not guessed here. See the comment in `server.ts` and `security.md`'s "IP whitelisting" row before setting this. Do not set speculatively: an incorrect value is a security regression in either direction. |
 
 ### Webhook delivery
 

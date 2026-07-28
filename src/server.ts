@@ -23,6 +23,23 @@ dotenv.config();
 const confirmationTracker = new ConfirmationTracker();
 const PORT: number = Number(process.env.PORT) || 5000;
 const app = express();
+// TRUST_PROXY: deliberately not set by default. The correct value depends
+// entirely on the exchange's actual deployment topology (whether this
+// service sits behind a load balancer/reverse proxy, and which one) -
+// something outside this repo's control, so it isn't guessed here.
+//
+// Set TRUST_PROXY in .env once that topology is known:
+//   - Behind exactly one proxy you control (nginx, a single ALB): "1"
+//   - Behind a known, fixed proxy IP/CIDR range: the IP or CIDR itself
+//   - Not behind any proxy (direct connections): leave unset entirely
+//
+// Do NOT set this speculatively - an incorrect value is a security
+// regression in either direction: too permissive makes X-Forwarded-For
+// spoofable (defeats the IP whitelist in auth.ts), too strict rejects
+// legitimate traffic. See security.md's "IP whitelisting" row.
+if (process.env.TRUST_PROXY) {
+  app.set("trust proxy", process.env.TRUST_PROXY);
+}
 
 // Registry to keep track of running scanners
 let scanners: IBlockchainScanner[] = [];
