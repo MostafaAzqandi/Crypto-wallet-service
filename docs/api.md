@@ -1,13 +1,13 @@
 # API Documentation
 
-Base path: `/api/v1/wallets`
+Base path: `/api/v1/wallets` and `/api/v1/transactions`
 
 All endpoints require:
 - Header `x-api-key: <INTERNAL_API_SECRET>`
 - Caller IP present in `ALLOWED_EXCHANGE_IPS` (bypassed only when `NODE_ENV=development`)
 - Subject to rate limiting (100 requests / 15 minutes per IP, by default)
 
-Unauthenticated or non-whitelisted requests receive `401`/`403` with a JSON error body; rate-limited requests receive `429`.
+Unauthenticated or non-whitelisted requests receive `401`/`403` with a JSON error body; rate-limited requests receive `429`. All request bodies, params, and query strings are validated with Zod - malformed input receives a clean `400` naming the specific field and reason, before reaching any database query.
 
 ---
 
@@ -46,7 +46,70 @@ for expected/operational errors, or
 ```
 for unexpected failures (message intentionally generic in production).
 
-> **Note:** input validation is not yet implemented on this endpoint — see `security.md`. Until it is, callers should not rely on malformed requests being rejected cleanly.
+---
+
+### `GET /api/v1/wallets/:userId`
+
+Lists all of a user's deposit addresses across every chain they have one on.
+
+**Response `200`**
+```json
+{
+  "userId": "string",
+  "wallets": [
+    { "blockchain": "ETHEREUM", "address": "0x...", "createdAt": "2026-07-15T00:00:00.000Z" },
+    { "blockchain": "TON", "address": "EQC...", "memo": "482013", "createdAt": "2026-07-16T00:00:00.000Z" }
+  ]
+}
+```
+`memo` is only present for chains that use one (currently TON).
+
+---
+
+### `GET /api/v1/transactions/:userId`
+
+Paginated transaction history for a user, newest first.
+
+**Query params** (all optional except none - all have defaults)
+```
+page: number, default 1
+limit: number, default 20, max 100
+blockchain: one of the six supported chains
+status: "detected" | "confirmed" | "seeding_gas" | "completed" | "failed"
+```
+
+**Response `200`**
+```json
+{
+  "userId": "string",
+  "page": 1,
+  "limit": 20,
+  "total": 47,
+  "totalPages": 3,
+  "transactions": [
+    {
+      "txHash": "0x...",
+      "blockchain": "ETHEREUM",
+      "address": "0x...",
+      "amount": "0.05",
+      "asset": "ETH",
+      "status": "completed",
+      "blockNumber": 11360600,
+      "createdAt": "2026-07-15T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+---
+
+### `GET /api/v1/transactions/tx/:txHash`
+
+Looks up a single transaction by its on-chain hash.
+
+**Response `200`** - same shape as one entry in the list above, plus `userId` and `logIndex`.
+
+**Response `404`** if no transaction with that hash exists.
 
 ---
 
@@ -67,9 +130,9 @@ Not authenticated. Returns per-chain scanner status.
 
 ---
 
-## Webhook (outbound: this service → exchange backend)
+## Webhook (outbound: this service -> exchange backend)
 
-On deposit detection, this service POSTs to `EXCHANGE_WEBHOOK_URL`.
+Fires at every status transition for a deposit: `detected` (scanner first sees it), `confirmed`/`failed` (after confirmation-depth tracking re-verifies it on-chain), and `completed` (after the sweeper moves it to the hot wallet). POSTs to `EXCHANGE_WEBHOOK_URL`.
 
 **Headers**
 ```
@@ -89,25 +152,22 @@ X-Event-Id: <uuid>
   "logIndex": 0,
   "amount": "12.5",
   "asset": "USDT",
-  "blockNumber": 12345
+  "blockNumber": 12345,
+  "status": "detected" | "confirmed" | "failed" | "completed"
 }
 ```
-> `blockNumber` is absent for account-polling chains (Solana, TON), which don't have an equivalent concept. Consumers should treat this field as optional.
+`blockNumber` is absent for account-polling chains (Solana, TON), which don't have an equivalent concept. Consumers should treat this field as optional.
 
 **Verification:** the exchange backend should recompute `HMAC-SHA256(rawBody, WEBHOOK_SECRET)` and compare it to `X-Wallet-Signature` (constant-time comparison) before trusting the payload. Verify against the *raw* request body bytes, not a re-serialized version, since JSON key ordering isn't guaranteed to round-trip identically.
 
-**Delivery semantics:** at-least-once, with up to 5 retry attempts using exponential backoff (starting at 5s). The exchange backend's webhook handler must be idempotent on `eventId` (or on `blockchain + txHash + logIndex + address`), since the same deposit can be delivered more than once.
+**Delivery semantics:** at-least-once, with up to 5 retry attempts using exponential backoff (starting at 5s). Job IDs are scoped by `status`, `blockchain`, `asset`, `txHash`, `address`, and `logIndex`, so the multiple events for one deposit's lifecycle don't collide as duplicates with each other - but any single event can still be delivered more than once. The exchange backend's webhook handler must be idempotent on `eventId` (or on the same field combination), and should key its own status logic off the `status` field, not assume every delivery is a first-time detection.
 
-> **Current limitation:** this webhook fires on deposit *detection*, not on confirmation, because confirmation-depth tracking isn't implemented yet (see `status.md`). Until that's built, treat this webhook as "a deposit was seen," not "a deposit is final" — do not credit user balances irreversibly off the back of it alone.
+**Exchange-side guidance:** balance-crediting should key off `status: "confirmed"` - that's the point this system considers a deposit genuinely final and safe to act on. `status: "completed"` is this system's own internal bookkeeping (funds moved to the hot wallet) and shouldn't gate anything on the exchange's side; `status: "detected"` means "seen, not yet verified" and should not be treated as final.
 
 ---
 
 ## Planned (not yet implemented)
 
-These are called out because they're required by `requirements.md` but don't exist in the API yet. Tracked in `roadmap.md`.
+Tracked in `roadmap.md`.
 
-- `GET /api/v1/wallets/:userId` — list all of a user's deposit addresses across chains.
-- `GET /api/v1/transactions/:userId` — paginated transaction history for a user.
-- `GET /api/v1/transactions/:txHash` — look up a specific transaction's status.
-- `POST /api/v1/webhooks/replay/:eventId` — manually re-trigger a webhook delivery (operational tool for recovering from an exchange-side outage).
-- A "confirmed" webhook event (or a `status` field distinguishing detected vs. confirmed deliveries), once confirmation tracking exists.
+- `POST /api/v1/webhooks/replay/:eventId` - manually re-trigger a webhook delivery (operational tool for recovering from an exchange-side outage).

@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
+import { transactionRouter } from "./routes/transactionRoutes.js";
 import { Wallet } from "./models/Wallet.js";
 import { WalletService } from "./services/walletService.js";
 import { redisClient } from "./config/redis.js";
@@ -30,6 +31,7 @@ app.use(express.json());
 
 // Routes
 app.use("/api/v1/wallets", walletRouter);
+app.use("/api/v1/transactions", transactionRouter);
 
 // Upgraded Health Check
 app.get("/health", (req: Request, res: Response) => {
@@ -99,7 +101,13 @@ const startServer = async (): Promise<void> => {
     confirmationTracker.start();
     if (process.env.ENABLE_SWEEPERS === "true") {
       new SweepScheduler().start();
-      logger.info({ enabled: process.env.ENABLE_SWEEPERS, mode: process.env.SWEEPER_MODE }, "Sweeper configuration");
+      logger.info(
+        {
+          enabled: process.env.ENABLE_SWEEPERS,
+          mode: process.env.SWEEPER_MODE,
+        },
+        "Sweeper configuration",
+      );
     } else {
       logger.warn(
         "ENABLE_SWEEPERS is not true - no sweeps will run, including catch-up for already-confirmed deposits",
@@ -147,6 +155,8 @@ const startServer = async (): Promise<void> => {
         { scannerCount: scanners.length },
         "All blockchain background scanners initiated",
       );
+    } else {
+      logger.warn("ENABLE_SCANNERS is not true - no scans will run");
     }
 
     // Start HTTP Server
