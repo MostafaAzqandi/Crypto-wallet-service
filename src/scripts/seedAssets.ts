@@ -125,7 +125,7 @@ async function seedDatabase(): Promise<void> {
       await AssetConfig.findOneAndUpdate(
         { symbol: asset.symbol, blockchain: asset.blockchain },
         { $set: asset },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
       );
       logger.info(
         { symbol: asset.symbol, blockchain: asset.blockchain },
@@ -133,7 +133,10 @@ async function seedDatabase(): Promise<void> {
       );
     }
 
-    logger.info({ count: assetsToSeed.length }, "Asset seed completed successfully");
+    logger.info(
+      { count: assetsToSeed.length },
+      "Asset seed completed successfully",
+    );
   } catch (error) {
     logger.error({ err: error }, "Critical error during asset seed execution");
     process.exitCode = 1;

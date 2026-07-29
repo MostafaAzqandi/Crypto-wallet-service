@@ -168,7 +168,7 @@ export class WalletService {
           allocatedAt: new Date(),
         },
       },
-      { new: true, sort: { derivationIndex: 1 } },
+      { returnDocument: "after", sort: { derivationIndex: 1 } },
     );
 
     if (!poolWallet) {
@@ -233,7 +233,7 @@ export class WalletService {
             allocatedAt: new Date(),
           },
         },
-        { new: true, sort: { derivationIndex: 1 } },
+        { returnDocument: "after", sort: { derivationIndex: 1 } },
       );
 
       if (!poolWallet) {
@@ -301,7 +301,7 @@ export class WalletService {
             allocatedAt: new Date(),
           },
         },
-        { new: true, sort: { derivationIndex: 1 } },
+        { returnDocument: "after", sort: { derivationIndex: 1 } },
       );
 
       if (!poolWallet) {
