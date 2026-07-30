@@ -1,0 +1,176 @@
+groups:
+  - name: wallet-service.rules
+    rules:
+      # ---------------------------------------------------------------
+      # Scrape target itself
+      # ---------------------------------------------------------------
+      - alert: WalletServiceDown
+        expr: up{job="wallet-service"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Wallet service is not being scraped"
+          description: >-
+            Prometheus has not been able to scrape the wallet-service /metrics
+            endpoint for 2 minutes. The process may be down or unreachable.
+
+      # ---------------------------------------------------------------
+      # Scanners
+      # ---------------------------------------------------------------
+      - alert: ScannerDown
+        expr: scanner_status == -1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.blockchain }} scanner is erroring"
+          description: >-
+            scanner_status for {{ $labels.blockchain }} has been -1 (error)
+            for 5 minutes. Deposits on this chain are not being detected.
+            Check RPC connectivity/credentials for this chain first.
+
+      - alert: ScannerStopped
+        expr: scanner_status == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.blockchain }} scanner is stopped"
+          description: >-
+            scanner_status for {{ $labels.blockchain }} has been 0 (stopped)
+            for 10 minutes while the service is up. Confirm this is
+            intentional (e.g. a chain deliberately disabled).
+
+      # Split into two thresholds since a scanner catching up after a
+      # restart legitimately spikes lag for a while - the "warning" fires
+      # early as a heads-up, "critical" only after it's been sustained long
+      # enough that it isn't just a normal catch-up.
+      - alert: ScannerLagHigh
+        expr: scanner_lag_blocks > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.blockchain }} scanner is falling behind"
+          description: >-
+            {{ $labels.blockchain }} scanner is {{ $value }} blocks behind
+            tip for 10+ minutes. Could be a slow RPC provider or the scanner
+            struggling to keep up - or a normal catch-up after downtime.
+
+      - alert: ScannerLagCritical
+        expr: scanner_lag_blocks > 100
+        for: 45m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.blockchain }} scanner lag has not recovered"
+          description: >-
+            {{ $labels.blockchain }} scanner has been more than 100 blocks
+            behind tip for 45+ minutes straight. This is well past a normal
+            catch-up window - deposits on this chain are being delayed.
+
+      # ---------------------------------------------------------------
+      # Sweeping / gas seeding
+      # ---------------------------------------------------------------
+      - alert: DepositsStuckSeedingGas
+        expr: deposits_seeding_gas_stuck > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Deposits stuck in seeding_gas"
+          description: >-
+            {{ $value }} deposit(s) have been stuck in seeding_gas past the
+            stuck threshold for 15+ minutes. A prior sweep attempt likely
+            started seeding gas and never completed (crash, network failure,
+            or expired tx). SweepScheduler should retry these automatically -
+            if the count keeps climbing, something is blocking retries.
+
+      - alert: ConfirmedDepositsBacklog
+        expr: deposits_confirmed_not_swept > 50
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Confirmed-but-unswept deposit backlog is growing"
+          description: >-
+            {{ $value }} confirmed deposits have not been swept for 30+
+            minutes. Check ENABLE_SWEEPERS, the sweep scheduler/dispatcher,
+            and Vault service connectivity.
+
+      - alert: ConfirmedDepositsBacklogCritical
+        expr: deposits_confirmed_not_swept > 200
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Confirmed-but-unswept deposit backlog is critical"
+          description: >-
+            {{ $value }} confirmed deposits have not been swept for 15+
+            minutes. The sweeper is very likely stuck or disabled - funds
+            are sitting in user-facing addresses instead of the vault.
+
+      - alert: SweepFailureRateHigh
+        expr: |
+          sum by (blockchain) (rate(sweep_attempts_total{result="failure"}[15m]))
+          / sum by (blockchain) (rate(sweep_attempts_total[15m])) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.blockchain }} sweep failure rate is high"
+          description: >-
+            More than 20% of sweep attempts on {{ $labels.blockchain }} have
+            failed over the last 15 minutes. Check Vault service, RPC
+            connectivity, and hot wallet gas balances for this chain.
+
+      # ---------------------------------------------------------------
+      # Webhooks
+      # ---------------------------------------------------------------
+      - alert: WebhookDeliveryFailureRateHigh
+        expr: |
+          sum(rate(webhook_delivery_total{result="failure"}[15m]))
+          / sum(rate(webhook_delivery_total[15m])) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhook delivery failure rate is high"
+          description: >-
+            More than 20% of webhook delivery attempts have failed over the
+            last 15 minutes. Check EXCHANGE_WEBHOOK_URL reachability and
+            whether the receiving side is healthy. BullMQ will keep retrying
+            (5 attempts, exponential backoff), but sustained failures mean
+            the exchange isn't hearing about deposit status changes.
+
+      - alert: WebhookDeliveryFailingDefinitively
+        expr: increase(webhook_delivery_total{result="failure"}[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhooks exhausting all retry attempts"
+          description: >-
+            At least one webhook job has failed definitively (all 5 BullMQ
+            attempts exhausted) in the last hour. These will be picked up by
+            NotificationService.retryMissedNotifications on its next pass,
+            but recurring definitive failures usually mean the target
+            endpoint has been down for a while.
+
+      # ---------------------------------------------------------------
+      # Deposit ingestion going quiet (informational - tune per volume)
+      # ---------------------------------------------------------------
+      - alert: NoDepositsDetected
+        expr: rate(deposits_detected_total[3h]) == 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "No deposits detected on any chain in 3 hours"
+          description: >-
+            No new deposits have been ingested across any chain in the last
+            3 hours. This may be entirely normal on a quiet day, or it may
+            mean every scanner is silently failing to pick up new deposits
+            despite reporting status=running. Cross-check against
+            scanner_status before treating as a real incident.

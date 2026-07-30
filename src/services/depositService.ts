@@ -3,6 +3,7 @@ import { Transaction } from "../models/Transaction.js";
 import { NotificationService } from "./notificationService.js";
 import { Blockchain, EVM_CHAINS } from "../types/index.js";
 import { logger } from "../config/logger.js";
+import { depositsDetectedTotal } from "../config/metrics.js";
 
 export class DepositService {
   /**
@@ -67,6 +68,8 @@ export class DepositService {
         ...(blockNumber !== undefined && { blockNumber }),
         ...(memo !== undefined && { memo }),
       });
+
+      depositsDetectedTotal.inc({ blockchain, asset });
 
       await NotificationService.notifyStatusChange(createdTransaction);
 

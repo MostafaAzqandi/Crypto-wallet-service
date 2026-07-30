@@ -5,6 +5,8 @@ import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { AppError } from "../../utils/AppError.js";
 import { CursorStore } from "./cursorStore.js";
+import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
+import { AlertService } from "../alertService.js";
 
 export class BtcScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "BITCOIN";
@@ -26,7 +28,12 @@ export class BtcScanner implements IBlockchainScanner {
       await this.syncSupportedTokens();
 
       const savedCursor = await CursorStore.load(this.blockchain);
-      this.currentBlock = savedCursor ?? (await this.getRpcBlockCount());
+      const latest = await this.getRpcBlockCount();
+      this.currentBlock = savedCursor ?? latest;
+      scannerLagBlocks.set(
+        { blockchain: this.blockchain },
+        Math.max(0, latest - this.currentBlock),
+      );
 
       logger.info(
         {
@@ -37,17 +44,21 @@ export class BtcScanner implements IBlockchainScanner {
         "Scanner starting",
       );
 
+      scannerStatus.set({ blockchain: this.blockchain }, 1);
+
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
+      scannerStatus.set({ blockchain: this.blockchain }, -1);
       throw err;
     }
   }
 
   public async stop(): Promise<void> {
     this.isRunning = false;
+    scannerStatus.set({ blockchain: this.blockchain }, 0);
   }
 
   public status(): "running" | "stopped" | "error" {
@@ -111,6 +122,10 @@ export class BtcScanner implements IBlockchainScanner {
     while (this.isRunning) {
       try {
         const latest = await this.getRpcBlockCount();
+        scannerLagBlocks.set(
+          { blockchain: this.blockchain },
+          Math.max(0, latest - this.currentBlock),
+        );
 
         if (this.currentBlock > latest) {
           await new Promise((r) => setTimeout(r, 10000));
@@ -128,14 +143,32 @@ export class BtcScanner implements IBlockchainScanner {
 
         this.currentBlock++;
         await CursorStore.save(this.blockchain, this.currentBlock);
+
+        if (this.hasError) {
+          AlertService.resolve(`scanner_error_${this.blockchain}`);
+        }
+
         this.hasError = false;
+        scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
         logger.error(
-          { err, blockchain: "BITCOIN", blockNumber: this.currentBlock },
+          { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
           "Scanner error processing block",
         );
         this.hasError = true;
-        await new Promise((r) => setTimeout(r, 10000));
+        scannerStatus.set({ blockchain: this.blockchain }, -1);
+
+        await AlertService.fire(
+          `scanner_error_${this.blockchain}`,
+          `${this.blockchain} scanner is erroring`,
+          {
+            blockchain: this.blockchain,
+            blockNumber: this.currentBlock,
+            err: err instanceof Error ? err.message : String(err),
+          },
+        );
+
+        await new Promise((r) => setTimeout(r, 5000));
       }
     }
   }

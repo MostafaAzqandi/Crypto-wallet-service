@@ -4,6 +4,8 @@ import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
+import { scannerStatus } from "../../config/metrics.js";
+import { AlertService } from "../alertService.js";
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
@@ -29,17 +31,20 @@ export class TonScanner implements IBlockchainScanner {
     try {
       await this.syncSupportedTokens();
       logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      scannerStatus.set({ blockchain: this.blockchain }, 1);
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
+      scannerStatus.set({ blockchain: this.blockchain }, -1);
       throw err;
     }
   }
 
   public async stop(): Promise<void> {
     this.isRunning = false;
+    scannerStatus.set({ blockchain: this.blockchain }, 0);
   }
 
   public status(): "running" | "stopped" | "error" {
@@ -75,7 +80,12 @@ export class TonScanner implements IBlockchainScanner {
           await this.processTonAccountTransactions(address);
         }
 
+        if (this.hasError) {
+          AlertService.resolve(`scanner_error_${this.blockchain}`);
+        }
+
         this.hasError = false;
+        scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
         logger.error(
@@ -83,6 +93,16 @@ export class TonScanner implements IBlockchainScanner {
           "Scanner error processing block",
         );
         this.hasError = true;
+        scannerStatus.set({ blockchain: this.blockchain }, -1);
+
+        await AlertService.fire(
+          `scanner_error_${this.blockchain}`,
+          `${this.blockchain} scanner is erroring`,
+          {
+            blockchain: this.blockchain,
+            err: err instanceof Error ? err.message : String(err),
+          },
+        );
         await new Promise((r) => setTimeout(r, 10000));
       }
     }
@@ -154,7 +174,7 @@ export class TonScanner implements IBlockchainScanner {
   ): Promise<void> {
     const txHash = tonTx.transaction_id.hash;
     const memo = this.extractMemo(tonTx);
-    
+
     // 1. Check Native TON Token Deposits
     if (tonTx.in_msg && tonTx.in_msg.value > 0) {
       const valueNanoTon = BigInt(tonTx.in_msg.value);

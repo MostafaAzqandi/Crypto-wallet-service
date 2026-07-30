@@ -81,6 +81,26 @@ npm start
 | `TON_RPC_URL` | Yes (if TON enabled) | TON API base URL (TonCenter-compatible) |
 | `TONCENTER_API_KEY` | Recommended | API key for the TON RPC provider, to avoid public rate limits |
 
+## Monitoring
+
+A local Prometheus + Grafana stack lives in `monitoring/` (`docker-compose.yml`, `prometheus.yml`):
+
+```bash
+cd monitoring
+docker-compose up -d
+```
+
+Prometheus: `http://localhost:9090` (check Status -> Targets to confirm it's scraping `/metrics` successfully). Grafana: `http://localhost:3001`, login `admin` / whatever `GRAFANA_ADMIN_PASSWORD` is set to in `monitoring/.env` (gitignored - falls back to `admin` if unset, which is fine for local use only). Connect Grafana to Prometheus at `http://prometheus:9090` and import the dashboard covering scanner lag/status, deposit/webhook/sweep counters, and the two backlog gauges.
+
+### New environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ALERT_WEBHOOK_URL` | No | Slack/Discord-shaped incoming webhook for `AlertService`. Alerts always log via Pino regardless of whether this is set - unset just means no external delivery. |
+| `ALERT_COOLDOWN_MS` | No (default 900000 / 15min) | Minimum time between repeated alerts for the same condition, per alert key. |
+| `SWEEP_BACKLOG_ALERT_THRESHOLD` | No (default 50) | Confirmed-but-unswept deposit count that triggers a `sweep_backlog` alert. |
+| `NOTIFICATION_BACKLOG_ALERT_THRESHOLD` | No (default 20) | Missed-webhook-notification count that triggers a `notification_backlog` alert. |
+
 ## Health checks
 
 `GET /health` is unauthenticated and reports per-chain scanner status (`running`/`stopped`/`error`) plus an overall `success`/`degraded` status. Suitable as a liveness/readiness probe today, though see `security.md` regarding whether this level of internal detail should be exposed without authentication in production.

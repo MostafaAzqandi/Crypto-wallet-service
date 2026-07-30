@@ -5,6 +5,8 @@ import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
+import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
+import { AlertService } from "../alertService.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 
@@ -35,7 +37,12 @@ export class EvmScanner implements IBlockchainScanner {
 
       // Resume from a persisted cursor if one exists; otherwise start at the chain tip
       const savedCursor = await CursorStore.load(this.blockchain);
-      this.currentBlock = savedCursor ?? (await this.provider.getBlockNumber());
+      const latest = await this.provider.getBlockNumber();
+      this.currentBlock = savedCursor ?? latest;
+      scannerLagBlocks.set(
+        { blockchain: this.blockchain },
+        Math.max(0, latest - this.currentBlock),
+      );
 
       logger.info(
         {
@@ -46,6 +53,8 @@ export class EvmScanner implements IBlockchainScanner {
         "Scanner starting",
       );
 
+      scannerStatus.set({ blockchain: this.blockchain }, 1);
+
       // Kick off processing loop in background
       this.loop();
     } catch (err) {
@@ -55,12 +64,14 @@ export class EvmScanner implements IBlockchainScanner {
       );
       this.isRunning = false;
       this.hasError = true;
+      scannerStatus.set({ blockchain: this.blockchain }, -1);
       throw err;
     }
   }
 
   public async stop(): Promise<void> {
     this.isRunning = false;
+    scannerStatus.set({ blockchain: this.blockchain }, 0);
   }
 
   public status(): "running" | "stopped" | "error" {
@@ -91,6 +102,10 @@ export class EvmScanner implements IBlockchainScanner {
     while (this.isRunning) {
       try {
         const latest = await this.provider.getBlockNumber();
+        scannerLagBlocks.set(
+          { blockchain: this.blockchain },
+          Math.max(0, latest - this.currentBlock),
+        );
 
         if (this.currentBlock > latest) {
           await new Promise((r) => setTimeout(r, 4000));
@@ -112,13 +127,31 @@ export class EvmScanner implements IBlockchainScanner {
 
         this.currentBlock++;
         await CursorStore.save(this.blockchain, this.currentBlock);
+
+        if (this.hasError) {
+          AlertService.resolve(`scanner_error_${this.blockchain}`);
+        }
+
         this.hasError = false;
+        scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
         logger.error(
           { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
           "Scanner error processing block",
         );
         this.hasError = true;
+        scannerStatus.set({ blockchain: this.blockchain }, -1);
+
+        await AlertService.fire(
+          `scanner_error_${this.blockchain}`,
+          `${this.blockchain} scanner is erroring`,
+          {
+            blockchain: this.blockchain,
+            blockNumber: this.currentBlock,
+            err: err instanceof Error ? err.message : String(err),
+          },
+        );
+
         await new Promise((r) => setTimeout(r, 5000));
       }
     }

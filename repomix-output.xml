@@ -1,0 +1,4814 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+config/
+  confirmations.ts
+  database.ts
+  logger.ts
+  metrics.ts
+  redis.ts
+controllers/
+  transactionController.ts
+  walletController.ts
+middlewares/
+  auth.ts
+  errorHandler.ts
+  rateLimiter.ts
+  validate.ts
+models/
+  AssetConfig.ts
+  SolanaPool.ts
+  Transaction.ts
+  Wallet.ts
+routes/
+  transactionRoutes.ts
+  walletRoutes.ts
+scripts/
+  seedAssets.ts
+services/
+  queue/
+    webhookQueue.ts
+    webhookWorker.ts
+  scanners/
+    btcScanner.ts
+    cursorStore.ts
+    evmScanner.ts
+    solanaScanner.ts
+    tonScanner.ts
+    tronScanner.ts
+  addressService.ts
+  alertService.ts
+  confirmationTracker.ts
+  depositService.ts
+  notificationService.ts
+  sweepDispatcher.ts
+  sweeperEngine.ts
+  sweepScheduler.ts
+  walletService.ts
+types/
+  index.ts
+utils/
+  AppError.ts
+validators/
+  walletValidators.ts
+server.ts
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="config/confirmations.ts">
+export const REQUIRED_CONFIRMATIONS: Record<string, number> = {
+  BITCOIN: 2,
+  ETHEREUM: 12,
+  BSC: 15,
+  TRON: 19,
+  SOLANA: 32, // Solana uses commitment levels in practice; kept here for reference/fallback
+  TON: 1, // TON has fast finality - mostly a sanity re-check, not a real block-depth wait
+};
+</file>
+
+<file path="config/database.ts">
+import mongoose from "mongoose";
+import { logger } from "./logger.js";
+
+export const connectDatabase = async (): Promise<void> => {
+  const mongoUri = process.env.MONGO_URI;
+
+  if (!mongoUri) {
+    logger.fatal("MONGO_URI is missing from the environment variables");
+    process.exit(1);
+  }
+
+  try {
+    mongoose.connection.on("connected", () =>
+      logger.info("MongoDB connected successfully"),
+    );
+    mongoose.connection.on("error", (err) =>
+      logger.error({ err }, "MongoDB runtime connection error"),
+    );
+    mongoose.connection.on("disconnected", () =>
+      logger.warn("MongoDB disconnected"),
+    );
+
+    await mongoose.connect(mongoUri);
+  } catch (error) {
+    logger.fatal({ err: error }, "Failed to initialize database connection");
+    process.exit(1);
+  }
+};
+</file>
+
+<file path="config/logger.ts">
+import pino from "pino";
+
+export const logger = pino({
+  level: process.env.NODE_ENV === "production" ? "info" : "debug",
+  redact: ["*.apiKey", "*.xpub", "*.secret", "req.headers.x-api-key"],
+  transport:
+    process.env.NODE_ENV !== "production"
+      ? { target: "pino-pretty" }
+      : undefined,
+});
+</file>
+
+<file path="config/metrics.ts">
+import { Registry, Gauge, Counter, Histogram, collectDefaultMetrics } from "prom-client";
+
+export const metricsRegistry = new Registry();
+collectDefaultMetrics({ register: metricsRegistry }); // process CPU/memory/event-loop, free baseline
+
+export const scannerLagBlocks = new Gauge({
+  name: "scanner_lag_blocks",
+  help: "Blocks between the scanner's current cursor and the chain tip",
+  labelNames: ["blockchain"],
+  registers: [metricsRegistry],
+});
+
+export const scannerStatus = new Gauge({
+  name: "scanner_status",
+  help: "1 = running, 0 = stopped, -1 = error",
+  labelNames: ["blockchain"],
+  registers: [metricsRegistry],
+});
+
+export const depositsDetectedTotal = new Counter({
+  name: "deposits_detected_total",
+  help: "Total deposits ingested by DepositService",
+  labelNames: ["blockchain", "asset"],
+  registers: [metricsRegistry],
+});
+
+export const webhookDeliveryTotal = new Counter({
+  name: "webhook_delivery_total",
+  help: "Webhook delivery attempts by outcome",
+  labelNames: ["status", "result"], // result: "success" | "failure"
+  registers: [metricsRegistry],
+});
+
+export const sweepAttemptsTotal = new Counter({
+  name: "sweep_attempts_total",
+  help: "Sweep attempts by chain and outcome",
+  labelNames: ["blockchain", "result"], // result: "success" | "failure" | "skipped"
+  registers: [metricsRegistry],
+});
+
+export const confirmedNotSweptGauge = new Gauge({
+  name: "deposits_confirmed_not_swept",
+  help: "Confirmed deposits not yet completed - a growing number suggests the sweeper is stuck or disabled",
+  registers: [metricsRegistry],
+});
+
+export const seedingGasStuckGauge = new Gauge({
+  name: "deposits_seeding_gas_stuck",
+  help: "Deposits sitting in seeding_gas past the stuck threshold",
+  registers: [metricsRegistry],
+});
+</file>
+
+<file path="config/redis.ts">
+import { createClient } from "redis";
+import { logger } from "./logger";
+
+const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
+
+export const redisClient = createClient({
+  url: redisUrl,
+});
+
+redisClient.on("error", (error) =>
+  logger.error({ err: error }, "Redis Client Client Runtime Error"),
+);
+redisClient.on("connect", () =>
+  logger.info("Redis client initiating handshake"),
+);
+redisClient.on("ready", () =>
+  logger.info("Redis client connected and memory engine is ready"),
+);
+
+export const connectRedis = async (): Promise<void> => {
+  try {
+    await redisClient.connect();
+  } catch (error) {
+    logger.fatal({ err: error }, "Failed to connect to Redis engine");
+    process.exit(1);
+  }
+};
+</file>
+
+<file path="controllers/transactionController.ts">
+import { Request, Response } from "express";
+import { Transaction } from "../models/Transaction.js";
+import { AppError } from "../utils/AppError.js";
+
+export async function listUserTransactions(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const { userId } = req.params;
+  const { page, limit, blockchain, status } = req.query as unknown as {
+    page: number;
+    limit: number;
+    blockchain?: string;
+    status?: string;
+  };
+
+  const filter: Record<string, unknown> = { userId };
+  if (blockchain) filter.blockchain = blockchain;
+  if (status) filter.status = status;
+
+  const [transactions, total] = await Promise.all([
+    Transaction.find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit),
+    Transaction.countDocuments(filter),
+  ]);
+
+  res.status(200).json({
+    userId,
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+    transactions: transactions.map((tx) => ({
+      txHash: tx.txHash,
+      blockchain: tx.blockchain,
+      address: tx.address,
+      amount: tx.amount,
+      asset: tx.asset,
+      status: tx.status,
+      blockNumber: tx.blockNumber,
+      createdAt: tx.createdAt,
+    })),
+  });
+}
+
+export async function getTransactionByHash(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const { txHash } = req.params;
+
+  const transaction = await Transaction.findOne({ txHash });
+
+  if (!transaction) {
+    throw new AppError("Transaction not found", 404);
+  }
+
+  res.status(200).json({
+    txHash: transaction.txHash,
+    blockchain: transaction.blockchain,
+    address: transaction.address,
+    userId: transaction.userId,
+    amount: transaction.amount,
+    asset: transaction.asset,
+    status: transaction.status,
+    logIndex: transaction.logIndex,
+    blockNumber: transaction.blockNumber,
+    createdAt: transaction.createdAt,
+  });
+}
+</file>
+
+<file path="controllers/walletController.ts">
+import { Request, Response } from "express";
+import { WalletService } from "../services/walletService.js";
+import { Wallet } from "../models/Wallet.js";
+
+export const getOrCreateAddress = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { userId, blockchain } = req.body;
+
+  const address = await WalletService.getOrCreateAddress(userId, blockchain);
+
+  res.status(200).json({
+    userId: userId,
+    address: address,
+    blockchain: blockchain,
+  });
+};
+
+export async function listUserWallets(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const { userId } = req.params;
+
+  const wallets = await Wallet.find(
+    { userId },
+    { address: 1, blockchain: 1, memo: 1, createdAt: 1, _id: 0 },
+  );
+
+  res.status(200).json({
+    userId,
+    wallets: wallets.map((w) => ({
+      blockchain: w.blockchain,
+      address: w.address,
+      ...(w.memo && { memo: w.memo }),
+      createdAt: w.createdAt,
+    })),
+  });
+}
+</file>
+
+<file path="middlewares/auth.ts">
+import { Request, Response, NextFunction } from "express";
+import { AppError } from "../utils/AppError.js";
+import crypto from "crypto";
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export const validateExchangeAccess = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  const providedKey = req.headers["x-api-key"];
+  const expectedKey = process.env.INTERNAL_API_SECRET;
+
+  if (!expectedKey) {
+    return next(
+      new AppError("Server misconfiguration: INTERNAL_API_SECRET not set", 500),
+    );
+  }
+
+  if (
+    typeof providedKey !== "string" ||
+    !timingSafeEqualStrings(providedKey, expectedKey)
+  ) {
+    return next(new AppError("Unauthorized: Invalid or missing API Key.", 401));
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress;
+  const allowedIps = process.env.ALLOWED_EXCHANGE_IPS?.split(",") || [
+    "127.0.0.1",
+    "::1",
+  ];
+
+  if (
+    process.env.NODE_ENV !== "development" &&
+    clientIp &&
+    !allowedIps.includes(clientIp)
+  ) {
+    return next(
+      new AppError(`Forbidden: IP ${clientIp} is not whitelisted.`, 403),
+    );
+  }
+
+  next();
+};
+</file>
+
+<file path="middlewares/errorHandler.ts">
+import { Request, Response, NextFunction } from "express";
+import { AppError } from "../utils/AppError.js";
+import { logger } from "../config/logger.js";
+
+// Express 5 auto-forwards rejected promises/thrown errors to this handler; no catchAsync wrapper needed on route handlers
+export const globalErrorHandler = (
+  err: unknown,
+  req: Request,
+  res: Response,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  next: NextFunction,
+): void => {
+  const isAppError = err instanceof AppError;
+  const statusCode = isAppError ? err.statusCode : 500;
+  const message = err instanceof Error ? err.message : "Internal Server Error";
+
+  const logContext = {
+    err,
+    method: req.method,
+    path: req.path,
+    statusCode,
+  };
+
+  if (process.env.NODE_ENV === "development") {
+    logger.error(logContext, "Request failed");
+    res.status(statusCode).json({
+      status: "fail",
+      message,
+      stack: err instanceof Error ? err.stack : undefined,
+    });
+    return;
+  }
+
+  if (isAppError && err.isOperational) {
+    // Expected client/business logic error (e.g., "Wallet already exists")
+    logger.warn(logContext, "Operational error");
+    res.status(statusCode).json({
+      status: "fail",
+      message,
+    });
+  } else {
+    // Critical systemic error or programming bug (don't leak internals to users)
+    logger.error(logContext, "Critical system failure");
+    res.status(500).json({
+      status: "error",
+      message:
+        "A critical backend event occurred. System administrators have been notified.",
+    });
+  }
+};
+</file>
+
+<file path="middlewares/rateLimiter.ts">
+import rateLimit from "express-rate-limit";
+import { RedisStore } from "rate-limit-redis";
+import { redisClient } from "../config/redis.js";
+
+export const apiRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new RedisStore({
+    // node-redis v4's client exposes sendCommand directly - this is the
+    // exact adapter shape rate-limit-redis expects, no wrapper needed.
+    sendCommand: (...args: string[]) => redisClient.sendCommand(args),
+    prefix: "rl:",
+  }),
+});
+</file>
+
+<file path="middlewares/validate.ts">
+import { Request, Response, NextFunction } from "express";
+import { ZodSchema, ZodError } from "zod";
+import { AppError } from "../utils/AppError.js";
+
+type ValidationSource = "body" | "params" | "query";
+
+export const validate = (
+  schema: ZodSchema,
+  source: ValidationSource = "body",
+) => {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const result = schema.safeParse(req[source]);
+
+    if (!result.success) {
+      const message = formatZodError(result.error, source);
+      return next(new AppError(message, 400));
+    }
+
+    if (source === "query") {
+      // req.query has no setter in Express 5 — mutate its keys in place instead
+      Object.assign(req.query, result.data);
+    } else {
+      req[source] = result.data;
+    }
+
+    next();
+  };
+};
+
+function formatZodError(error: ZodError, source: ValidationSource): string {
+  return error.issues
+    .map((issue) => `${issue.path.join(".") || source}: ${issue.message}`)
+    .join("; ");
+}
+</file>
+
+<file path="models/AssetConfig.ts">
+import mongoose, { Schema, Document } from "mongoose";
+import { IAssetConfig, EVM_CHAINS, BLOCKCHAIN_VALUES} from "../types/index.js"; // wherever it's currently defined
+
+export interface IAssetConfigDocument extends IAssetConfig, Document {}
+const AssetConfigSchema = new Schema<IAssetConfigDocument>({
+  symbol: {
+    type: String,
+    required: true,
+    uppercase: true,
+  },
+  blockchain: {
+    type: String,
+    required: true,
+    enum: BLOCKCHAIN_VALUES
+  },
+  type: {
+    type: String,
+    required: true,
+    enum: ["NATIVE", "TOKEN"],
+  },
+  contractAddress: {
+    type: String,
+    default: null,
+    set: function (this: IAssetConfigDocument, val: string) {
+      if (!val) return val;
+      return EVM_CHAINS.includes(this.blockchain) ? val.toLowerCase() : val;
+    },
+  },
+  decimals: {
+    type: Number,
+    required: true,
+  },
+  minSweepThreshold: {
+    type: String,
+    required: true,
+  },
+  estimatedGasLimit: {
+    type: Number,
+    required: true,
+  },
+});
+
+// Create a compound index so can't accidentally add the same asset twice on the same chain
+AssetConfigSchema.index({ symbol: 1, blockchain: 1 }, { unique: true });
+
+export const AssetConfig = mongoose.model<IAssetConfigDocument>(
+  "AssetConfig",
+  AssetConfigSchema,
+);
+</file>
+
+<file path="models/SolanaPool.ts">
+import { Schema, model, Document } from "mongoose";
+
+export interface ISolanaPoolDocument extends Document {
+  address: string;
+  derivationIndex: number;
+  isAllocated: boolean;
+  assignedToUser: string | null;
+  allocatedAt: Date | null;
+}
+
+const SolanaPoolSchema = new Schema<ISolanaPoolDocument>({
+  address: {
+    type: String,
+    required: true,
+    unique: true,
+    index: true,
+  },
+  derivationIndex: {
+    type: Number,
+    required: true,
+    unique: true,
+  },
+  isAllocated: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
+  assignedToUser: {
+    type: String,
+    default: null,
+    index: true,
+  },
+  allocatedAt: {
+    type: Date,
+    default: null,
+  },
+});
+
+export const SolanaPool = model<ISolanaPoolDocument>("SolanaPool", SolanaPoolSchema);
+</file>
+
+<file path="models/Transaction.ts">
+import mongoose, { Schema, Document } from "mongoose";
+import { Blockchain, TransactionStatus } from "../types/index.js";
+
+export interface ITransactionDocument extends Document {
+  txHash: string;
+  logIndex: number;
+  address: string;
+  memo?: string; // Capture the incoming memo
+  blockchain: Blockchain;
+  amount: string;
+  userId: string;
+  status: TransactionStatus;
+  asset: string;
+  blockNumber?: number;
+  notifiedAt: Date;
+  createdAt: Date;
+}
+
+const TransactionSchema = new Schema<ITransactionDocument>(
+  {
+    txHash: { type: String, required: true, trim: true, index: true },
+    logIndex: { type: Number, required: true, default: 0 },
+    address: { type: String, required: true, index: true }, // Keep original case for TON central address
+    memo: { type: String, default: null, index: true },
+    blockchain: { type: String, required: true, uppercase: true },
+    amount: { type: String, required: true },
+    userId: { type: String, required: true, index: true },
+    status: { type: String, required: true, default: "detected" },
+    asset: { type: String, required: true, uppercase: true },
+    blockNumber: { type: Number },
+    notifiedAt: { type: Date, default: null },
+  },
+  { timestamps: true },
+);
+
+// Idempotency: Protects against processing the same tx twice.
+// For TON, this ensures the specific combination of txHash and the matched memo is locked down.
+TransactionSchema.index(
+  { txHash: 1, address: 1, logIndex: 1, memo: 1 },
+  { unique: true },
+);
+
+export const Transaction = mongoose.model<ITransactionDocument>(
+  "Transaction",
+  TransactionSchema,
+);
+</file>
+
+<file path="models/Wallet.ts">
+import mongoose, { Schema, Document } from "mongoose";
+import { Blockchain, EVM_CHAINS } from "../types/index.js";
+
+export interface IWalletDocument extends Document {
+  userId: string;
+  blockchain: Blockchain;
+  address: string;
+  memo?: string; // Stored as a string (can be a unique numeric ID like "4820194")
+  derivationIndex: number; // For non-memo chains (or the index used to derive the central TON wallet itself)
+  createdAt: Date;
+}
+
+const WalletSchema = new Schema<IWalletDocument>(
+  {
+    userId: { type: String, required: true },
+    blockchain: { type: String, required: true, uppercase: true },
+    address: {
+      type: String,
+      required: true,
+      trim: true,
+      set: function (val: string) {
+        const chain = this.blockchain as Blockchain | undefined;
+        if (chain && EVM_CHAINS.includes(chain)) {
+          return val.toLowerCase();
+        }
+        return val;
+      },
+    },
+    memo: { type: String, default: null, index: true },
+    derivationIndex: { type: Number, required: true },
+  },
+  { timestamps: true },
+);
+
+// need a unique constraint that supports both models:
+// For normal chains: Address must be unique per blockchain.
+// For TON (Memo strategy): The combination of Address + Memo must be unique per blockchain.
+WalletSchema.index({ blockchain: 1, address: 1, memo: 1 }, { unique: true });
+WalletSchema.index({ userId: 1, blockchain: 1 }, { unique: true });
+
+export const Wallet = mongoose.model<IWalletDocument>("Wallet", WalletSchema);
+</file>
+
+<file path="routes/transactionRoutes.ts">
+import { Router } from "express";
+import { validateExchangeAccess} from "../middlewares/auth.js";
+import { apiRateLimiter } from "../middlewares/rateLimiter.js"
+import { validate } from "../middlewares/validate.js";
+import {
+  userIdParamSchema,
+  txHashParamSchema,
+  paginationQuerySchema,
+} from "../validators/walletValidators.js";
+import {
+  listUserTransactions,
+  getTransactionByHash,
+} from "../controllers/transactionController.js";
+
+export const transactionRouter = Router();
+
+transactionRouter.get(
+  "/tx/:txHash",
+  apiRateLimiter,
+  validateExchangeAccess,
+  validate(txHashParamSchema, "params"),
+  getTransactionByHash,
+);
+
+transactionRouter.get(
+  "/:userId",
+  apiRateLimiter,
+  validateExchangeAccess,
+  validate(userIdParamSchema, "params"),
+  validate(paginationQuerySchema, "query"),
+  listUserTransactions,
+);
+</file>
+
+<file path="routes/walletRoutes.ts">
+import { Router } from "express";
+import {
+  getOrCreateAddress,
+  listUserWallets,
+} from "../controllers/walletController.js";
+import { validateExchangeAccess} from "../middlewares/auth.js";
+import { apiRateLimiter } from "../middlewares/rateLimiter.js"
+import { validate } from "../middlewares/validate.js";
+import {
+  userIdParamSchema,
+  depositAddressSchema,
+} from "../validators/walletValidators.js";
+
+const router = Router();
+
+router.post(
+  "/deposit-address",
+  apiRateLimiter,
+  validateExchangeAccess,
+  validate(depositAddressSchema),
+  getOrCreateAddress,
+);
+
+router.get(
+  "/:userId",
+  apiRateLimiter,
+  validateExchangeAccess,
+  validate(userIdParamSchema, "params"),
+  listUserWallets,
+);
+
+export { router as walletRouter };
+</file>
+
+<file path="scripts/seedAssets.ts">
+import mongoose from "mongoose";
+import { AssetConfig } from "../models/AssetConfig.js";
+import { IAssetConfig } from "../types/index.js";
+import { logger } from "../config/logger.js";
+import dotenv from "dotenv";
+dotenv.config();
+
+const assetsToSeed: IAssetConfig[] = [
+  {
+    symbol: "BTC",
+    blockchain: "BITCOIN",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 8,
+    minSweepThreshold: "0.001", // ~0.001 BTC
+    estimatedGasLimit: 250, // VBytes for typical 2-input 2-output SegWit Tx
+  },
+
+  {
+    symbol: "ETH",
+    blockchain: "ETHEREUM",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 18,
+    minSweepThreshold: "0.005",
+    estimatedGasLimit: 21000, // Standard native transfer gas units
+  },
+  {
+    symbol: "USDT",
+    blockchain: "ETHEREUM",
+    type: "TOKEN",
+    // NOTE: this is the mainnet USDT contract. Real Sepolia transactions will
+    // never reference it - swap in a Sepolia-deployed test token's address
+    // if you need to exercise ERC20 detection against real testnet data.
+    contractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    decimals: 6,
+    minSweepThreshold: "10.0", // $10 min threshold
+    estimatedGasLimit: 65000, // ERC20 transfer execution limit
+  },
+  {
+    symbol: "USDC",
+    blockchain: "ETHEREUM",
+    type: "TOKEN",
+    // NOTE: mainnet address - same caveat as USDT above.
+    contractAddress: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    decimals: 6,
+    minSweepThreshold: "10.0",
+    estimatedGasLimit: 65000,
+  },
+
+  {
+    symbol: "BNB",
+    blockchain: "BSC",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 18,
+    minSweepThreshold: "0.01",
+    estimatedGasLimit: 21000,
+  },
+  {
+    symbol: "USDT",
+    blockchain: "BSC",
+    type: "TOKEN",
+    // NOTE: mainnet address - same caveat as ETHEREUM USDT above.
+    contractAddress: "0x55d398326f99059ff775485246999027b3197955",
+    decimals: 18, // BEP20 USDT uses 18 decimals, unlike ERC20 USDT's 6
+    minSweepThreshold: "5.0",
+    estimatedGasLimit: 65000,
+  },
+
+  {
+    symbol: "TRX",
+    blockchain: "TRON",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 6,
+    minSweepThreshold: "20.0", // ~20 TRX
+    estimatedGasLimit: 0, // Tron charges bandwidth, not gas, for native transfers
+  },
+  {
+    symbol: "USDT",
+    blockchain: "TRON",
+    type: "TOKEN",
+    // TRON addresses are Base58 and case-sensitive - the AssetConfig schema's
+    // contractAddress setter only lowercases EVM_CHAINS, so this casing is
+    // preserved correctly as of the fixed schema.
+    contractAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+    decimals: 6,
+    minSweepThreshold: "10.0",
+    estimatedGasLimit: 32000000, // Energy fee limit ceiling
+  },
+
+  {
+    symbol: "SOL",
+    blockchain: "SOLANA",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 9,
+    minSweepThreshold: "0.05",
+    estimatedGasLimit: 5000, // Lamports compute units
+  },
+
+  {
+    symbol: "TON",
+    blockchain: "TON",
+    type: "NATIVE",
+    contractAddress: null,
+    decimals: 9,
+    minSweepThreshold: "0.5",
+    estimatedGasLimit: 10000000, // Nanotons storage allocation fee limit
+  },
+];
+
+async function seedDatabase(): Promise<void> {
+  const mongoUri =
+    process.env.MONGO_URI || "mongodb://127.0.0.1:27017/wallet_service";
+
+  try {
+    logger.info("Connecting to database for asset seed");
+    await mongoose.connect(mongoUri);
+    logger.info("MongoDB connection active");
+
+    for (const asset of assetsToSeed) {
+      // Wrapping the payload in $set solves the type-definition overload conflict
+      await AssetConfig.findOneAndUpdate(
+        { symbol: asset.symbol, blockchain: asset.blockchain },
+        { $set: asset },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+      );
+      logger.info(
+        { symbol: asset.symbol, blockchain: asset.blockchain },
+        "Synced asset config",
+      );
+    }
+
+    logger.info(
+      { count: assetsToSeed.length },
+      "Asset seed completed successfully",
+    );
+  } catch (error) {
+    logger.error({ err: error }, "Critical error during asset seed execution");
+    process.exitCode = 1;
+  } finally {
+    await mongoose.disconnect();
+    logger.info("Database connection closed");
+    process.exit();
+  }
+}
+
+seedDatabase();
+</file>
+
+<file path="services/queue/webhookQueue.ts">
+import { Queue } from "bullmq";
+import { IWebhookPayload } from "../../types/index.js";
+
+const bullMqConnectionOptions = {
+  host: process.env.REDIS_HOST || "127.0.0.1",
+  port: parseInt(process.env.REDIS_PORT || "6379", 10),
+  password: process.env.REDIS_PASSWORD || undefined,
+  maxRetriesPerRequest: null,
+};
+
+export const webhookQueue = new Queue<IWebhookPayload>("wallet-webhooks", {
+  connection: bullMqConnectionOptions,
+  defaultJobOptions: {
+    attempts: 5,
+    backoff: {
+      type: "exponential",
+      delay: 5000,
+    },
+    removeOnComplete: { age: 3600 },
+    removeOnFail: { age: 86400 },
+  },
+});
+
+export async function queueDepositWebhook(
+  payload: IWebhookPayload,
+): Promise<void> {
+  // Deduplicates multiple delivery attempts of the exact same deposit event
+  const jobId = `${payload.status}-${payload.blockchain}-${payload.asset}-${payload.txHash}-${payload.address}-${payload.logIndex}`;
+
+  await webhookQueue.add("notify-exchange", payload, { jobId });
+}
+</file>
+
+<file path="services/queue/webhookWorker.ts">
+import { Worker, Job } from "bullmq";
+import { IWebhookPayload } from "../../types/index.js";
+import crypto from "crypto";
+import { AppError } from "../../utils/AppError.js";
+import { logger } from "../../config/logger.js";
+
+const bullMqWorkerConnectionOptions = {
+  host: process.env.REDIS_HOST || "127.0.0.1",
+  port: parseInt(process.env.REDIS_PORT || "6379", 10),
+  password: process.env.REDIS_PASSWORD || undefined,
+  maxRetriesPerRequest: null,
+};
+
+const webhookWorker = new Worker<IWebhookPayload>(
+  "wallet-webhooks",
+  async (job: Job<IWebhookPayload>) => {
+    const { data } = job;
+    const targetUrl = process.env.EXCHANGE_WEBHOOK_URL!;
+    const secret = process.env.WEBHOOK_SECRET!;
+
+    // 1. Serialize the payload once to guarantee signature integrity
+    const payloadString = JSON.stringify(data);
+
+    // 2. Generate HMAC using the exact string transmitted in the body
+    const secretSignature = crypto
+      .createHmac("sha256", secret)
+      .update(payloadString)
+      .digest("hex");
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const response = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Wallet-Signature": secretSignature,
+          "X-Event-Id": data.eventId,
+        },
+        body: payloadString, // Send the exact string that was signed
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        throw new AppError(
+          `Target returned non-2xx status code`, response.status
+        );
+      }
+
+      logger.info(
+        { eventId: data.eventId, jobId: job.id, attempt: job.attemptsMade + 1 },
+        "webhook delivered",
+      );
+    } catch (error) {
+      clearTimeout(timeoutId);
+      throw error;
+    }
+  },
+  {
+    connection: bullMqWorkerConnectionOptions,
+    concurrency: 10,
+  },
+);
+
+webhookWorker.on("failed", (job, err) => {
+  logger.error(
+    {
+      err,
+      jobId: job?.id,
+      eventId: job?.data?.eventId,
+      attemptsMade: job?.attemptsMade,
+    },
+    "Webhook delivery failed definitively",
+  );
+});
+</file>
+
+<file path="services/scanners/btcScanner.ts">
+import { redisClient } from "../../config/redis.js";
+import { AssetConfig } from "../../models/AssetConfig.js";
+import { DepositService } from "../depositService.js";
+import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
+import { AppError } from "../../utils/AppError.js";
+import { CursorStore } from "./cursorStore.js";
+
+export class BtcScanner implements IBlockchainScanner {
+  public blockchain: Blockchain = "BITCOIN";
+  private rpcUrl: string;
+  private isRunning: boolean = false;
+  private hasError: boolean = false;
+  private currentBlock: number = 0;
+
+  constructor(rpcUrl: string) {
+    this.rpcUrl = rpcUrl;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.hasError = false;
+
+    try {
+      await this.syncSupportedTokens();
+
+      const savedCursor = await CursorStore.load(this.blockchain);
+      this.currentBlock = savedCursor ?? (await this.getRpcBlockCount());
+
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
+
+      this.loop();
+    } catch (err) {
+      logger.error({ err }, "initialize startup sequence failed");
+      this.isRunning = false;
+      this.hasError = true;
+      throw err;
+    }
+  }
+
+  public async stop(): Promise<void> {
+    this.isRunning = false;
+  }
+
+  public status(): "running" | "stopped" | "error" {
+    if (this.hasError) return "error";
+    return this.isRunning ? "running" : "stopped";
+  }
+
+  // Standardized mock to match overall code structure (Bitcoin does not typically use tokens)
+  private async syncSupportedTokens(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  private async getRpcBlockCount(): Promise<number> {
+    const res = await fetch(this.rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "1.0",
+        id: "btcscanner",
+        method: "getblockcount",
+        params: [],
+      }),
+    });
+    const data: any = await res.json();
+    if (data.error)
+      throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+    return data.result;
+  }
+
+  private async getRpcBlockHash(height: number): Promise<string> {
+    const res = await fetch(this.rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "1.0",
+        id: "btcscanner",
+        method: "getblockhash",
+        params: [height],
+      }),
+    });
+    const data: any = await res.json();
+    return data.result;
+  }
+
+  private async getRpcBlock(hash: string): Promise<any> {
+    const res = await fetch(this.rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "1.0",
+        id: "btcscanner",
+        method: "getblock",
+        params: [hash, 2], // 2 = Verbose transactions mode payload
+      }),
+    });
+    const data: any = await res.json();
+    return data.result;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        const latest = await this.getRpcBlockCount();
+
+        if (this.currentBlock > latest) {
+          await new Promise((r) => setTimeout(r, 10000));
+          continue;
+        }
+
+        const blockHash = await this.getRpcBlockHash(this.currentBlock);
+        const block = await this.getRpcBlock(blockHash);
+
+        if (block && block.tx) {
+          for (const tx of block.tx) {
+            await this.processBtcTransaction(tx);
+          }
+        }
+
+        this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
+        this.hasError = false;
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "BITCOIN", blockNumber: this.currentBlock },
+          "Scanner error processing block",
+        );
+        this.hasError = true;
+        await new Promise((r) => setTimeout(r, 10000));
+      }
+    }
+  }
+
+  private async processBtcTransaction(tx: any): Promise<void> {
+    const txHash = tx.txid;
+    const voutList = tx.vout || [];
+
+    for (const vout of voutList) {
+      const scriptPubKey = vout.scriptPubKey;
+      if (!scriptPubKey || !scriptPubKey.address) continue;
+
+      const destinationAddress = scriptPubKey.address;
+      const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+      const isTracked = await redisClient.sIsMember(
+        redisKey,
+        destinationAddress,
+      );
+
+      if (isTracked) {
+        const nativeConfig = await AssetConfig.findOne({
+          blockchain: this.blockchain,
+          type: "NATIVE",
+        });
+
+        if (nativeConfig) {
+          // BTC JSON-RPC returns amounts directly in BTC (not Satoshis)
+          const amount = vout.value.toString();
+
+          // Offload validation, creation, and webhook execution to DepositService
+          // We use output index vout.n as logIndex to allow multiple UTXO outputs to same user in one Tx
+          await DepositService.processDeposit(
+            this.blockchain,
+            destinationAddress,
+            txHash,
+            amount,
+            nativeConfig.symbol,
+            vout.n,
+            tx.blockNumber ?? this.currentBlock,
+          );
+        }
+      }
+    }
+  }
+}
+</file>
+
+<file path="services/scanners/cursorStore.ts">
+import { redisClient } from "../../config/redis.js";
+import { Blockchain } from "../../types/index.js";
+
+export class CursorStore {
+  private static keyFor(blockchain: Blockchain): string {
+    return `scanner:last_block:${blockchain}`;
+  }
+
+  public static async load(blockchain: Blockchain): Promise<number | null> {
+    const stored = await redisClient.get(this.keyFor(blockchain));
+    return stored !== null ? parseInt(stored, 10) : null;
+  }
+
+  public static async save(
+    blockchain: Blockchain,
+    block: number,
+  ): Promise<void> {
+    await redisClient.set(this.keyFor(blockchain), block.toString());
+  }
+  private static addressKeyFor(
+    blockchain: Blockchain,
+    address: string,
+  ): string {
+    return `scanner:last_lt:${blockchain}:${address}`;
+  }
+
+  public static async loadAddressCursor(
+    blockchain: Blockchain,
+    address: string,
+  ): Promise<string | null> {
+    return redisClient.get(this.addressKeyFor(blockchain, address));
+  }
+
+  public static async saveAddressCursor(
+    blockchain: Blockchain,
+    address: string,
+    lt: string,
+  ): Promise<void> {
+    await redisClient.set(this.addressKeyFor(blockchain, address), lt);
+  }
+}
+</file>
+
+<file path="services/scanners/evmScanner.ts">
+import { ethers, TransactionResponse } from "ethers";
+import { redisClient } from "../../config/redis.js";
+import { DepositService } from "../depositService.js";
+import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { AssetConfig } from "../../models/AssetConfig.js";
+import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
+import { scannerLagBlocks } from "../../config/metrics.js";
+
+const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
+
+export class EvmScanner implements IBlockchainScanner {
+  public blockchain: Blockchain;
+  private provider: ethers.JsonRpcProvider;
+  private isRunning: boolean = false;
+  private hasError: boolean = false;
+  private currentBlock: number = 0;
+
+  // Dynamic memory cache for supported tokens
+  private supportedTokens: Map<string, { symbol: string; decimals: number }> =
+    new Map();
+
+  constructor(rpcUrl: string, blockchain: "ETHEREUM" | "BSC") {
+    this.provider = new ethers.JsonRpcProvider(rpcUrl);
+    this.blockchain = blockchain;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.hasError = false;
+
+    try {
+      // Warm up supported tokens for this network from the database
+      await this.syncSupportedTokens();
+
+      // Resume from a persisted cursor if one exists; otherwise start at the chain tip
+      const savedCursor = await CursorStore.load(this.blockchain);
+      const latest = await this.provider.getBlockNumber(); // already fetched above, reuse it
+      scannerLagBlocks.set(
+        { blockchain: this.blockchain },
+        Math.max(0, latest - this.currentBlock),
+      );
+      this.currentBlock = savedCursor ?? (await this.provider.getBlockNumber());
+
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
+
+      // Kick off processing loop in background
+      this.loop();
+    } catch (err) {
+      logger.error(
+        { err, blockchain: this.blockchain },
+        "initialize startup sequence failed",
+      );
+      this.isRunning = false;
+      this.hasError = true;
+      throw err;
+    }
+  }
+
+  public async stop(): Promise<void> {
+    this.isRunning = false;
+  }
+
+  public status(): "running" | "stopped" | "error" {
+    if (this.hasError) return "error";
+    return this.isRunning ? "running" : "stopped";
+  }
+
+  private async syncSupportedTokens(): Promise<void> {
+    const tokens = await AssetConfig.find({
+      blockchain: this.blockchain,
+      type: "TOKEN",
+    });
+
+    this.supportedTokens.clear();
+    for (const token of tokens) {
+      if (token.contractAddress) {
+        this.supportedTokens.set(token.contractAddress.toLowerCase(), {
+          symbol: token.symbol,
+          decimals: token.decimals,
+        });
+      }
+    }
+  }
+
+  private async loop(): Promise<void> {
+    const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+
+    while (this.isRunning) {
+      try {
+        const latest = await this.provider.getBlockNumber();
+
+        if (this.currentBlock > latest) {
+          await new Promise((r) => setTimeout(r, 4000));
+          continue;
+        }
+
+        // Prefetch full block transactions to avoid sequential RPC roundtrips
+        const block = await this.provider.getBlock(this.currentBlock, true);
+
+        if (block && block.prefetchedTransactions) {
+          for (const rawTx of block.prefetchedTransactions) {
+            if (rawTx && typeof rawTx !== "string") {
+              const tx = rawTx as TransactionResponse;
+              await this.checkNativeDeposit(tx);
+            }
+          }
+          await this.checkTokenDeposits(this.currentBlock, abiCoder);
+        }
+
+        this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
+        this.hasError = false;
+      } catch (err) {
+        logger.error(
+          { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
+          "Scanner error processing block",
+        );
+        this.hasError = true;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  }
+
+  private async checkNativeDeposit(tx: TransactionResponse): Promise<void> {
+    if (!tx.to || tx.value === 0n) return;
+
+    // Internal gas-seeding transfer from our own hot wallet - not a
+    // customer deposit, must never be ingested as one.
+    const hotWalletEnvVar =
+      this.blockchain === "BSC"
+        ? "HOT_WALLET_ADDRESS_BSC"
+        : "HOT_WALLET_ADDRESS_ETHEREUM";
+    const hotWalletAddress = process.env[hotWalletEnvVar]?.toLowerCase();
+    if (tx.from?.toLowerCase() === hotWalletAddress) {
+      return;
+    }
+
+    const addressLower = tx.to.toLowerCase();
+    const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+
+    const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
+    if (!isUserWallet) return;
+
+    // Fetch dynamic native configuration to pull the correct asset symbol (ETH or BNB)
+    const nativeConfig = await AssetConfig.findOne({
+      blockchain: this.blockchain,
+      type: "NATIVE",
+    });
+    const symbol =
+      nativeConfig?.symbol || (this.blockchain === "BSC" ? "BNB" : "ETH");
+
+    // Pipe the processed native block details over to DepositService
+    await DepositService.processDeposit(
+      this.blockchain,
+      addressLower,
+      tx.hash,
+      ethers.formatEther(tx.value),
+      symbol,
+      0, // Native transactions have no logIndex (0 default)
+      tx.blockNumber ?? this.currentBlock,
+    );
+  }
+
+  private async checkTokenDeposits(
+    blockNumber: number,
+    abiCoder: ethers.AbiCoder,
+  ): Promise<void> {
+    const logs = await this.provider.getLogs({
+      fromBlock: blockNumber,
+      toBlock: blockNumber,
+      topics: [ERC20_TRANSFER_TOPIC],
+    });
+
+    for (const log of logs) {
+      if (!log.topics[1] || !log.topics[2]) continue;
+
+      const contractLower = log.address.toLowerCase();
+      const tokenConfig = this.supportedTokens.get(contractLower);
+      if (!tokenConfig) continue;
+
+      // Extract raw target recipient layout from topic
+      const cleanAddress = "0x" + log.topics[2].slice(26);
+      const addressLower = cleanAddress.toLowerCase();
+
+      const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+      const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
+
+      if (isUserWallet) {
+        const decoded = abiCoder.decode(["uint256"], log.data);
+        const rawValue: bigint = decoded[0];
+        const amount = ethers.formatUnits(rawValue, tokenConfig.decimals);
+
+        // Pipe token logs straight to the shared execution layer
+        await DepositService.processDeposit(
+          this.blockchain,
+          addressLower,
+          log.transactionHash,
+          amount,
+          tokenConfig.symbol,
+          log.index,
+          blockNumber,
+        );
+      }
+    }
+  }
+}
+</file>
+
+<file path="services/scanners/solanaScanner.ts">
+import { Connection, PublicKey } from "@solana/web3.js";
+import { redisClient } from "../../config/redis.js";
+import { AssetConfig } from "../../models/AssetConfig.js";
+import { DepositService } from "../depositService.js";
+import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
+
+export class SolanaScanner implements IBlockchainScanner {
+  public blockchain: Blockchain = "SOLANA";
+  private connection: Connection;
+  private isRunning: boolean = false;
+  private hasError: boolean = false;
+  private pollIntervalMs: number;
+
+  private supportedTokens: Map<string, { symbol: string; decimals: number }> =
+    new Map();
+
+  constructor(rpcUrl: string, pollIntervalMs = 5000) {
+    this.connection = new Connection(rpcUrl, "confirmed");
+    this.pollIntervalMs = pollIntervalMs;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.hasError = false;
+
+    try {
+      await this.syncSupportedTokens();
+      logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      this.loop();
+    } catch (err) {
+      logger.error({ err }, "initialize startup sequence failed");
+      this.isRunning = false;
+      this.hasError = true;
+      throw err;
+    }
+  }
+
+  public async stop(): Promise<void> {
+    this.isRunning = false;
+  }
+
+  public status(): "running" | "stopped" | "error" {
+    if (this.hasError) return "error";
+    return this.isRunning ? "running" : "stopped";
+  }
+
+  private async syncSupportedTokens(): Promise<void> {
+    const tokens = await AssetConfig.find({
+      blockchain: this.blockchain,
+      type: "TOKEN",
+    });
+
+    this.supportedTokens.clear();
+    for (const token of tokens) {
+      if (token.contractAddress) {
+        this.supportedTokens.set(token.contractAddress, {
+          symbol: token.symbol,
+          decimals: token.decimals,
+        });
+      }
+    }
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+        const trackedAddresses = await redisClient.sMembers(redisKey);
+
+        for (const address of trackedAddresses) {
+          if (!this.isRunning) break;
+          await this.processAccountSignatures(address);
+        }
+
+        this.hasError = false;
+        await new Promise((r) => setTimeout(r, this.pollIntervalMs));
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "SOLANA" },
+          "Scanner error processing block",
+        );
+        this.hasError = true;
+        await new Promise((r) => setTimeout(r, 10000));
+      }
+    }
+  }
+
+  private async processAccountSignatures(address: string): Promise<void> {
+    const pubkey = new PublicKey(address);
+    const lastSeenSig = await redisClient.get(
+      `scanner:last_sig:solana:${address}`,
+    );
+
+    const options: any = { limit: 10 };
+    if (lastSeenSig) options.until = lastSeenSig;
+
+    const signatures = await this.connection.getSignaturesForAddress(
+      pubkey,
+      options,
+    );
+    if (signatures.length === 0) return;
+
+    for (const sigInfo of [...signatures].reverse()) {
+      const tx = await this.connection.getParsedTransaction(sigInfo.signature, {
+        maxSupportedTransactionVersion: 0,
+        commitment: "confirmed",
+      });
+
+      if (!tx || tx.meta?.err) continue;
+
+      await this.checkNativeSolDeposit(address, tx, sigInfo.signature);
+      await this.checkSplTokenDeposit(address, tx, sigInfo.signature);
+    }
+
+    await redisClient.set(
+      `scanner:last_sig:solana:${address}`,
+      signatures[0].signature,
+    );
+  }
+
+  private async checkNativeSolDeposit(
+    address: string,
+    tx: any,
+    signature: string,
+  ): Promise<void> {
+    const accountIndex = tx.transaction.message.accountKeys.findIndex(
+      (k: any) => k.pubkey.toBase58() === address,
+    );
+    if (accountIndex === -1) return;
+
+    const preBalance = tx.meta.preBalances[accountIndex];
+    const postBalance = tx.meta.postBalances[accountIndex];
+    const netChange = postBalance - preBalance;
+
+    if (netChange > 0) {
+      const nativeConfig = await AssetConfig.findOne({
+        blockchain: this.blockchain,
+        type: "NATIVE",
+      });
+      if (nativeConfig) {
+        const amount = (
+          netChange / Math.pow(10, nativeConfig.decimals)
+        ).toString();
+
+        await DepositService.processDeposit(
+          this.blockchain,
+          address,
+          signature,
+          amount,
+          nativeConfig.symbol,
+          0,
+        );
+      }
+    }
+  }
+
+  private async checkSplTokenDeposit(
+    address: string,
+    tx: any,
+    signature: string,
+  ): Promise<void> {
+    const tokenBalances = tx.meta?.postTokenBalances;
+    if (!tokenBalances || tokenBalances.length === 0) return;
+
+    for (
+      let balanceIndex = 0;
+      balanceIndex < tokenBalances.length;
+      balanceIndex++
+    ) {
+      const tokenBalance = tokenBalances[balanceIndex];
+      const tokenConfig = this.supportedTokens.get(tokenBalance.mint);
+
+      if (tokenConfig && tokenBalance.owner === address) {
+        const accountIndex = tokenBalance.accountIndex;
+
+        const preToken = tx.meta.preTokenBalances.find(
+          (b: any) => b.accountIndex === accountIndex,
+        );
+        const preAmount = preToken ? BigInt(preToken.uiTokenAmount.amount) : 0n;
+        const postAmount = BigInt(tokenBalance.uiTokenAmount.amount);
+        const netChange = postAmount - preAmount;
+
+        if (netChange > 0n) {
+          const amount = (
+            Number(netChange) / Math.pow(10, tokenConfig.decimals)
+          ).toString();
+
+          await DepositService.processDeposit(
+            this.blockchain,
+            address,
+            signature,
+            amount,
+            tokenConfig.symbol,
+            balanceIndex,
+          );
+        }
+      }
+    }
+  }
+}
+</file>
+
+<file path="services/scanners/tonScanner.ts">
+import { redisClient } from "../../config/redis.js";
+import { AssetConfig } from "../../models/AssetConfig.js";
+import { DepositService } from "../depositService.js";
+import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
+
+export class TonScanner implements IBlockchainScanner {
+  public blockchain: Blockchain = "TON";
+  private tonApiUrl: string;
+  private isRunning: boolean = false;
+  private hasError: boolean = false;
+  private pollIntervalMs: number;
+
+  // Dynamic memory cache for Jettons mapped by their configuration identifier
+  private supportedTokens: Map<string, { symbol: string; decimals: number }> =
+    new Map();
+
+  constructor(tonApiUrl: string, pollIntervalMs = 5000) {
+    this.tonApiUrl = tonApiUrl;
+    this.pollIntervalMs = pollIntervalMs;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.hasError = false;
+
+    try {
+      await this.syncSupportedTokens();
+      logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      this.loop();
+    } catch (err) {
+      logger.error({ err }, "initialize startup sequence failed");
+      this.isRunning = false;
+      this.hasError = true;
+      throw err;
+    }
+  }
+
+  public async stop(): Promise<void> {
+    this.isRunning = false;
+  }
+
+  public status(): "running" | "stopped" | "error" {
+    if (this.hasError) return "error";
+    return this.isRunning ? "running" : "stopped";
+  }
+
+  private async syncSupportedTokens(): Promise<void> {
+    const tokens = await AssetConfig.find({
+      blockchain: this.blockchain,
+      type: "TOKEN",
+    });
+
+    this.supportedTokens.clear();
+    for (const token of tokens) {
+      if (token.contractAddress) {
+        this.supportedTokens.set(token.contractAddress, {
+          symbol: token.symbol,
+          decimals: token.decimals,
+        });
+      }
+    }
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+        const trackedAddresses = await redisClient.sMembers(redisKey);
+
+        for (const address of trackedAddresses) {
+          if (!this.isRunning) break;
+          await this.processTonAccountTransactions(address);
+        }
+
+        this.hasError = false;
+        await new Promise((r) => setTimeout(r, this.pollIntervalMs));
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "TON" },
+          "Scanner error processing block",
+        );
+        this.hasError = true;
+        await new Promise((r) => setTimeout(r, 10000));
+      }
+    }
+  }
+
+  private async processTonAccountTransactions(address: string): Promise<void> {
+    const lastSeenLt = await CursorStore.loadAddressCursor(
+      this.blockchain,
+      address,
+    );
+    let newestLtThisPass: string | null = null;
+    let paginationLt: string | undefined;
+    let paginationHash: string | undefined;
+
+    while (true) {
+      const params = new URLSearchParams({
+        address,
+        limit: "100",
+        ...(lastSeenLt && { to_lt: lastSeenLt }),
+        ...(paginationLt && { lt: paginationLt }),
+        ...(paginationHash && { hash: paginationHash }),
+      });
+
+      const response = await fetch(
+        `${this.tonApiUrl}/getTransactions?${params}`,
+        {
+          headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+        },
+      );
+      const resData: any = await response.json();
+
+      if (!resData.ok || !resData.result) {
+        logger.warn(
+          { address, resData },
+          "TON getTransactions call did not return ok/result",
+        );
+        return;
+      }
+
+      if (resData.result.length === 0) break;
+
+      if (!newestLtThisPass) {
+        newestLtThisPass = resData.result[0].transaction_id.lt;
+      }
+
+      for (const tonTx of resData.result) {
+        await this.processSingleTonTransaction(address, tonTx);
+      }
+
+      if (resData.result.length < 100) break;
+
+      const oldest = resData.result[resData.result.length - 1];
+      paginationLt = oldest.transaction_id.lt;
+      paginationHash = oldest.transaction_id.hash;
+    }
+
+    if (newestLtThisPass) {
+      await CursorStore.saveAddressCursor(
+        this.blockchain,
+        address,
+        newestLtThisPass,
+      );
+    }
+  }
+
+  private async processSingleTonTransaction(
+    address: string,
+    tonTx: any,
+  ): Promise<void> {
+    const txHash = tonTx.transaction_id.hash;
+    const memo = this.extractMemo(tonTx);
+    
+    // 1. Check Native TON Token Deposits
+    if (tonTx.in_msg && tonTx.in_msg.value > 0) {
+      const valueNanoTon = BigInt(tonTx.in_msg.value);
+      if (valueNanoTon > 10000000n) {
+        const nativeConfig = await AssetConfig.findOne({
+          blockchain: this.blockchain,
+          type: "NATIVE",
+        });
+        if (nativeConfig) {
+          if (!memo) {
+            logger.warn(
+              { address, txHash },
+              "TON native deposit has no memo - cannot attribute to a user, skipping",
+            );
+            return;
+          }
+
+          const amount = (
+            Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
+          ).toString();
+
+          await DepositService.processDeposit(
+            this.blockchain,
+            address,
+            txHash,
+            amount,
+            nativeConfig.symbol,
+            0,
+            undefined, // blockNumber - not applicable to TON
+            memo,
+          );
+        }
+      }
+    }
+
+    // 2. Check Jetton Transfers (Checking the payload trigger)
+    if (tonTx.in_msg && tonTx.in_msg.msg_data?.text === "") {
+      await this.parseJettonTransfersIfPresent(address, tonTx, txHash, memo);
+    }
+  }
+
+  private extractMemo(tonTx: any): string | undefined {
+    const rawBase64 = tonTx.in_msg?.msg_data?.text;
+    if (!rawBase64) return undefined;
+
+    try {
+      const decoded = Buffer.from(rawBase64, "base64");
+      // Simple text comments are prefixed with a 4-byte 0x00000000 opcode
+      // per TON's comment convention - strip it if present.
+      const hasOpcodePrefix =
+        decoded.length >= 4 && decoded.readUInt32BE(0) === 0;
+      const textBuffer = hasOpcodePrefix ? decoded.subarray(4) : decoded;
+      const text = textBuffer.toString("utf-8").trim();
+      return text.length > 0 ? text : undefined;
+    } catch (err) {
+      logger.warn({ err, rawBase64 }, "Failed to decode TON memo");
+      return undefined;
+    }
+  }
+
+  private async parseJettonTransfersIfPresent(
+    address: string,
+    tonTx: any,
+    txHash: string,
+    memo: string | undefined,
+  ): Promise<void> {
+    const outMsgs = tonTx.out_msgs || [];
+    for (let msgIndex = 0; msgIndex < outMsgs.length; msgIndex++) {
+      const msg = outMsgs[msgIndex];
+      const sourceAddress = msg.source;
+
+      const tokenConfig = this.supportedTokens.get(sourceAddress);
+      if (!tokenConfig) continue;
+
+      if (msg.destination === address && msg.value) {
+        if (!memo) {
+          logger.warn(
+            { address, txHash },
+            "TON Jetton deposit has no memo - cannot attribute to a user, skipping",
+          );
+          continue;
+        }
+
+        const amount = (
+          Number(msg.value) / Math.pow(10, tokenConfig.decimals)
+        ).toString();
+
+        await DepositService.processDeposit(
+          this.blockchain,
+          address,
+          txHash,
+          amount,
+          tokenConfig.symbol,
+          msgIndex,
+          undefined,
+          memo,
+        );
+      }
+    }
+  }
+}
+</file>
+
+<file path="services/scanners/tronScanner.ts">
+import { redisClient } from "../../config/redis.js";
+import { AssetConfig } from "../../models/AssetConfig.js";
+import { DepositService } from "../depositService.js";
+import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import crypto from "crypto";
+import bs58 from "bs58";
+import { logger } from "../../config/logger.js";
+import { CursorStore } from "./cursorStore.js";
+
+export class TronScanner implements IBlockchainScanner {
+  public blockchain: Blockchain = "TRON";
+  private rpcUrl: string;
+  private isRunning: boolean = false;
+  private hasError: boolean = false;
+  private currentBlock: number = 0;
+
+  // Dynamic memory cache for supported tokens
+  private supportedTokens: Map<string, { symbol: string; decimals: number }> =
+    new Map();
+
+  constructor(rpcUrl: string) {
+    this.rpcUrl = rpcUrl;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.hasError = false;
+
+    try {
+      // Warm up supported tokens for TRON from the database
+      await this.syncSupportedTokens();
+
+      // Resume from a persisted cursor if one exists; otherwise start at the chain tip
+      const savedCursor = await CursorStore.load(this.blockchain);
+      this.currentBlock = savedCursor ?? (await this.getLatestBlockNumber());
+
+      logger.info(
+        {
+          blockchain: this.blockchain,
+          startBlock: this.currentBlock,
+          resumed: savedCursor !== null,
+        },
+        "Scanner starting",
+      );
+
+      // Kick off processing loop safely in the background
+      this.loop();
+    } catch (err) {
+      logger.error({ err }, "initialize startup sequence failed");
+      this.isRunning = false;
+      this.hasError = true;
+      throw err;
+    }
+  }
+
+  public async stop(): Promise<void> {
+    this.isRunning = false;
+  }
+
+  public status(): "running" | "stopped" | "error" {
+    if (this.hasError) return "error";
+    return this.isRunning ? "running" : "stopped";
+  }
+
+  private async syncSupportedTokens(): Promise<void> {
+    const tokens = await AssetConfig.find({
+      blockchain: this.blockchain,
+      type: "TOKEN",
+    });
+
+    this.supportedTokens.clear();
+    for (const token of tokens) {
+      if (token.contractAddress) {
+        // TRON contract addresses (T-addresses) are stored casing-preserved/exact match
+        this.supportedTokens.set(token.contractAddress, {
+          symbol: token.symbol,
+          decimals: token.decimals,
+        });
+      }
+    }
+  }
+
+  private async getLatestBlockNumber(): Promise<number> {
+    const res = await fetch(`${this.rpcUrl}/wallet/getnowblock`);
+    const data: any = await res.json();
+    if (!data?.block_header?.raw_data?.number) {
+      throw new Error("Invalid block structure returned from TRON RPC");
+    }
+    return data.block_header.raw_data.number;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        const latest = await this.getLatestBlockNumber();
+        if (this.currentBlock > latest) {
+          await new Promise((r) => setTimeout(r, 4000));
+          continue;
+        }
+
+        const res = await fetch(`${this.rpcUrl}/wallet/getblockbynum`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ num: this.currentBlock }),
+        });
+        const block: any = await res.json();
+
+        if (block && block.transactions) {
+          for (
+            let txIndex = 0;
+            txIndex < block.transactions.length;
+            txIndex++
+          ) {
+            await this.processTronTransaction(
+              block.transactions[txIndex],
+              txIndex,
+            );
+          }
+        }
+
+        this.currentBlock++;
+        await CursorStore.save(this.blockchain, this.currentBlock);
+        this.hasError = false;
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "TRON", blockNumber: this.currentBlock },
+          "Scanner error processing block",
+        );
+        this.hasError = true;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  }
+
+  private async processTronTransaction(
+    tx: any,
+    txIndex: number,
+  ): Promise<void> {
+    const txID = tx.txID;
+    const contract = tx.raw_data?.contract?.[0];
+    if (!contract) return;
+
+    const contractType = contract.type;
+    const value = contract.parameter?.value;
+    const blockNumberAtProcessing = this.currentBlock;
+
+    // Native TRX Transfers
+    if (contractType === "TransferContract") {
+      try {
+        const fromAddressBase58 = this.convertHexToBase58(value.owner_address);
+        const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+        if (fromAddressBase58 === hotWalletAddress) {
+          return; // internal seeding transfer, not a customer deposit
+        }
+
+        const toAddressBase58 = this.convertHexToBase58(value.to_address);
+        const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+        const isTracked = await redisClient.sIsMember(
+          redisKey,
+          toAddressBase58,
+        );
+
+        if (isTracked) {
+          const nativeConfig = await AssetConfig.findOne({
+            blockchain: this.blockchain,
+            type: "NATIVE",
+          });
+
+          if (nativeConfig) {
+            const amount = (
+              Number(value.amount) / Math.pow(10, nativeConfig.decimals)
+            ).toString();
+
+            // Route native TRX straight to the unified processor layer
+            await DepositService.processDeposit(
+              this.blockchain,
+              toAddressBase58,
+              txID,
+              amount,
+              nativeConfig.symbol,
+              0,
+              blockNumberAtProcessing,
+            );
+          }
+        }
+      } catch (err) {
+        logger.error({ err, tx: txID }, "Failed TRX processing");
+      }
+    }
+
+    // Smart Contract Calls (TRC20 Tokens)
+    if (contractType === "TriggerSmartContract") {
+      try {
+        const contractAddress = this.convertHexToBase58(value.contract_address);
+        const dataHex = value.data;
+
+        // Check if method is standard transfer(address,uint256) -> a9059cbb
+        if (dataHex && dataHex.startsWith("a9059cbb")) {
+          const tokenConfig = this.supportedTokens.get(contractAddress);
+          if (!tokenConfig) return;
+
+          const targetAddressHex = "41" + dataHex.slice(32, 72);
+          const targetAddressBase58 = this.convertHexToBase58(targetAddressHex);
+
+          const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+          const isTracked = await redisClient.sIsMember(
+            redisKey,
+            targetAddressBase58,
+          );
+
+          if (isTracked) {
+            const rawAmountHex = dataHex.slice(72, 136);
+            const rawAmount = parseInt(rawAmountHex, 16);
+            const amount = (
+              rawAmount / Math.pow(10, tokenConfig.decimals)
+            ).toString();
+
+            // Route TRC20 transfer parameter details to the unified processor layer
+            await DepositService.processDeposit(
+              this.blockchain,
+              targetAddressBase58,
+              txID,
+              amount,
+              tokenConfig.symbol,
+              txIndex,
+              blockNumberAtProcessing,
+            );
+          }
+        }
+      } catch (err) {
+        logger.error(
+          { err, blockchain: "TRON", blockNumber: this.currentBlock, tx: txID },
+          "Failed TRC20 processing",
+        );
+      }
+    }
+  }
+
+  private convertHexToBase58(hex: string): string {
+    if (hex.startsWith("0x")) {
+      hex = hex.slice(2);
+    }
+    const buffer = Buffer.from(hex, "hex");
+    const hash1 = crypto.createHash("sha256").update(buffer).digest();
+    const hash2 = crypto.createHash("sha256").update(hash1).digest();
+    const checksum = hash2.subarray(0, 4);
+    const payload = Buffer.concat([buffer, checksum]);
+    return bs58.encode(payload);
+  }
+}
+</file>
+
+<file path="services/addressService.ts">
+import * as bitcoin from "bitcoinjs-lib";
+import { ethers } from "ethers";
+import { TronWeb } from "tronweb";
+import BIP32Factory from "bip32";
+import * as ecc from "tiny-secp256k1";
+import { SolanaPool } from "../models/SolanaPool.js";
+import { AppError } from "../utils/AppError.js";
+
+export const bip32 = BIP32Factory(ecc);
+
+/**
+ * Maps modern hierarchical deterministic prefixes to standard xpub/tpub magic bytes
+ */
+const PUBLIC_KEY_VERSIONS: Record<string, string> = {
+  zpub: "xpub", // Native SegWit Mainnet -> Legacy Mainnet
+  ypub: "xpub", // Nested SegWit Mainnet -> Legacy Mainnet
+  vpub: "tpub", // Native SegWit Testnet -> Legacy Testnet
+  upub: "tpub", // Nested SegWit Testnet -> Legacy Testnet
+};
+
+export class AddressService {
+  /**
+   * Helper utility to safely convert zpub/ypub to standard xpub
+   * This prevents "Invalid network version" crashes in BIP32
+   */
+  private static sanitizeExtendedPublicKey(extendedKey: string): string {
+    const prefix = extendedKey.substring(0, 4);
+    if (PUBLIC_KEY_VERSIONS[prefix]) {
+      // Decode base58 check, rewrite the first 4 bytes to match standard xpub/tpub, re-encode
+      const data = ethers.decodeBase58(extendedKey);
+      const buffer = Buffer.from(data.toString(16), "hex");
+
+      // Standard xpub prefix: 0x0488B21E
+      const targetPrefix = Buffer.from("0488b21e", "hex");
+      targetPrefix.copy(buffer, 0, 0, 4);
+
+      return ethers.encodeBase58(buffer);
+    }
+    return extendedKey;
+  }
+
+  /**
+   * 1. ETHEREUM (ERC20) & 2. BINANCE SMART CHAIN (BEP20)
+   * Math: Secp256k1 Elliptic Curve unhardened public derivation.
+   */
+  public static generateEVMAddress(xpub: string, index: number): string {
+    if (!xpub)
+      throw new AppError(`ETHEREUM/BSC_XPUB configuration is missing`, 500);
+
+    const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
+    const hdNode = ethers.HDNodeWallet.fromExtendedKey(sanitizedXpub);
+    const childNode = hdNode.deriveChild(0).deriveChild(index);
+
+    return childNode.address;
+  }
+
+  /**
+   * 3. TRON (Native TRX & TRC20 USDT Tokens)
+   * Uses identical public key derivation as Ethereum but encodes in Base58 Check format.
+   */
+  public static generateTronAddress(xpub: string, index: number): string {
+    if (!xpub) throw new AppError("TRON_XPUB configuration is missing", 500);
+
+    // Step 1: Derive EVM address safely
+    const evmAddress = this.generateEVMAddress(xpub, index);
+
+    // Step 2: Prepend Tron's Mainnet network byte '41' and drop the '0x' prefix
+    const tronHexWithPrefix = "41" + evmAddress.substring(2).toLowerCase();
+
+    // Step 3: Base58 Check encode the hex string using TronWeb utilities
+    return TronWeb.address.fromHex(tronHexWithPrefix); // e.g. T...
+  }
+
+  /**
+   * 4. BITCOIN (Native SegWit / Bech32)
+   * Safely converts zpub/ypub headers first to bypass bip32 limitation.
+   */
+  public static generateBitcoinAddress(xpub: string, index: number): string {
+    if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
+
+    const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
+    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.testnet);
+    const child = node.derive(0).derive(index);
+
+    const { address } = bitcoin.payments.p2wpkh({
+      pubkey: child.publicKey,
+      network: bitcoin.networks.testnet,
+    });
+
+    if (!address) throw new AppError("Bitcoin address derivation failed", 503);
+    return address;
+  }
+  /**
+   * 5. TON (The Open Network)
+   * Root Master Wallet with dynamic, user-specific numeric Memo tracking.
+   */
+  public static generateTonMemoConfig(
+    rootTonAddress: string,
+    index: number,
+  ): { address: string; memo: string } {
+    if (!rootTonAddress)
+      throw new AppError("TON_MASTER_ADDRESS configuration is missing", 500);
+
+    // Dynamic, collision-safe offset to ensure user memos never look like low index numbers
+    const memo = (100000 + index).toString();
+
+    return {
+      address: rootTonAddress,
+      memo: memo,
+    };
+  }
+}
+</file>
+
+<file path="services/alertService.ts">
+
+</file>
+
+<file path="services/confirmationTracker.ts">
+import { ethers } from "ethers";
+import { Connection } from "@solana/web3.js";
+import { TronWeb } from "tronweb";
+import { Wallet } from "../models/Wallet.js";
+import { ISweepPayload } from "../types/index.js";
+import { Transaction as TransactionModel } from "../models/Transaction.js";
+import { NotificationService } from "./notificationService.js";
+import { SweepDispatcher } from "./sweepDispatcher.js";
+import { logger } from "../config/logger.js";
+import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
+
+export class ConfirmationTracker {
+  private isRunning = false;
+  private intervalMs: number;
+
+  constructor(intervalMs = 15000) {
+    this.intervalMs = intervalMs;
+  }
+
+  public start(): void {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.loop();
+    logger.info(
+      { intervalMs: this.intervalMs },
+      "ConfirmationTracker starting",
+    );
+  }
+
+  public stop(): void {
+    this.isRunning = false;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        await this.checkPendingConfirmations();
+        await NotificationService.retryMissedNotifications();
+      } catch (err) {
+        logger.error({ err }, "Confirmation sweep failed");
+      }
+      await new Promise((r) => setTimeout(r, this.intervalMs));
+    }
+  }
+
+  private async checkPendingConfirmations(): Promise<void> {
+    const pending = await TransactionModel.find({ status: "detected" });
+    if (pending.length === 0) return;
+
+    const byChain = new Map<string, typeof pending>();
+    for (const tx of pending) {
+      const list = byChain.get(tx.blockchain) ?? [];
+      list.push(tx);
+      byChain.set(tx.blockchain, list);
+    }
+
+    for (const [blockchain, txs] of byChain) {
+      try {
+        switch (blockchain) {
+          case "ETHEREUM":
+          case "BSC":
+            await this.checkEvmConfirmations(blockchain, txs);
+            break;
+          case "BITCOIN":
+            await this.checkBitcoinConfirmations(txs);
+            break;
+          case "TRON":
+            await this.checkTronConfirmations(txs);
+            break;
+          case "SOLANA":
+            await this.checkSolanaConfirmations(txs);
+            break;
+          case "TON":
+            await this.checkTonConfirmations(txs);
+            break;
+        }
+      } catch (err) {
+        logger.error(
+          { err, blockchain },
+          "Confirmation check failed for chain",
+        );
+      }
+    }
+  }
+
+  private async checkEvmConfirmations(
+    blockchain: "ETHEREUM" | "BSC",
+    txs: any[],
+  ): Promise<void> {
+    const rpcUrl =
+      blockchain === "ETHEREUM"
+        ? process.env.ETH_RPC_URL
+        : process.env.BSC_RPC_URL;
+    if (!rpcUrl) return;
+
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const currentBlock = await provider.getBlockNumber();
+    const required = REQUIRED_CONFIRMATIONS[blockchain];
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      // Re-verify on-chain before trusting block-depth alone - cheap
+      // insurance against a reorg that replaced this tx.
+      const receipt = await provider.getTransactionReceipt(tx.txHash);
+      if (!receipt || receipt.status !== 1) {
+        logger.warn(
+          { txHash: tx.txHash, blockchain },
+          "Deposit no longer valid on-chain - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, blockchain, confirmations },
+          "Deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
+    }
+  }
+
+  private async checkBitcoinConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.BTC_RPC_URL;
+    if (!rpcUrl) return;
+
+    const call = async (method: string, params: unknown[]) => {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "confirm", method, params }),
+      });
+      const data: any = await res.json();
+      if (data.error) throw new Error(JSON.stringify(data.error));
+      return data.result;
+    };
+
+    const tipInfo = await call("getblockchaininfo", []);
+    const currentBlock = tipInfo.blocks;
+    const required = REQUIRED_CONFIRMATIONS.BITCOIN;
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      const txout = await call("gettxout", [tx.txHash, tx.logIndex, true]);
+      if (!txout) {
+        logger.warn(
+          { txHash: tx.txHash },
+          "BTC deposit UTXO no longer exists - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, confirmations },
+          "BTC deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
+    }
+  }
+
+  private async checkTronConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.TRON_RPC_URL;
+    if (!rpcUrl) return;
+
+    const tronWeb = new TronWeb({ fullHost: rpcUrl });
+    const nowBlock = await tronWeb.trx.getCurrentBlock();
+    const currentBlock = nowBlock.block_header.raw_data.number;
+    const required = REQUIRED_CONFIRMATIONS.TRON;
+
+    for (const tx of txs) {
+      if (tx.blockNumber === undefined) continue;
+      const confirmations = currentBlock - tx.blockNumber + 1;
+      if (confirmations < required) continue;
+
+      const info = await tronWeb.trx.getTransactionInfo(tx.txHash);
+      if (!info || info.result === "FAILED") {
+        logger.warn(
+          { txHash: tx.txHash },
+          "TRON deposit no longer valid - marking failed",
+        );
+        tx.status = "failed";
+      } else {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash, confirmations },
+          "TRON deposit confirmed",
+        );
+      }
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
+    }
+  }
+
+  private async checkSolanaConfirmations(txs: any[]): Promise<void> {
+    const rpcUrl = process.env.SOLANA_RPC_URL;
+    if (!rpcUrl) return;
+
+    const connection = new Connection(rpcUrl, "confirmed");
+
+    // Filter out anything that isn't shaped like a real Solana signature -
+    // one malformed entry throws for the entire batch otherwise.
+    const validTxs = txs.filter((tx) =>
+      this.isPlausibleSolanaSignature(tx.txHash),
+    );
+    const invalidTxs = txs.filter(
+      (tx) => !this.isPlausibleSolanaSignature(tx.txHash),
+    );
+
+    for (const tx of invalidTxs) {
+      logger.error(
+        { txHash: tx.txHash, id: tx._id },
+        "Solana transaction has a malformed txHash - cannot check confirmation, needs manual review",
+      );
+    }
+
+    if (validTxs.length === 0) return;
+
+    let statuses;
+    try {
+      const result = await connection.getSignatureStatuses(
+        validTxs.map((tx) => tx.txHash),
+      );
+      statuses = result.value;
+    } catch (err) {
+      // Batch call itself failed for some other reason - fall back to
+      // checking one at a time so a single bad request doesn't block everyone.
+      logger.warn(
+        { err },
+        "Batch getSignatureStatuses failed - falling back to per-signature checks",
+      );
+      statuses = [];
+      for (const tx of validTxs) {
+        try {
+          const single = await connection.getSignatureStatuses([tx.txHash]);
+          statuses.push(single.value[0]);
+        } catch (innerErr) {
+          logger.error(
+            { err: innerErr, txHash: tx.txHash },
+            "Per-signature status check failed",
+          );
+          statuses.push(null);
+        }
+      }
+    }
+
+    for (let i = 0; i < validTxs.length; i++) {
+      const tx = validTxs[i];
+      const status = statuses[i];
+      if (!status) continue;
+
+      if (status.err) {
+        logger.warn(
+          { txHash: tx.txHash },
+          "Solana deposit failed on-chain - marking failed",
+        );
+        tx.status = "failed";
+      } else if (status.confirmationStatus === "finalized") {
+        tx.status = "confirmed";
+        logger.info(
+          { txHash: tx.txHash },
+          "Solana deposit confirmed (finalized)",
+        );
+
+        await tx.save();
+        await NotificationService.notifyStatusChange(tx);
+        await this.triggerEventModeSweepIfEligible(tx);
+      }
+    }
+  }
+
+  private isPlausibleSolanaSignature(txHash: string): boolean {
+    if (!txHash || typeof txHash !== "string") return false;
+    if (txHash.length < 80 || txHash.length > 90) return false;
+    return /^[1-9A-HJ-NP-Za-km-z]+$/.test(txHash); // base58 charset, no 0/O/I/l
+  }
+
+  private async checkTonConfirmations(txs: any[]): Promise<void> {
+    // TON has fast, near-immediate finality once a transaction appears at
+    // all - treat "still findable on re-query" as the confirmation check,
+    // rather than modeling a real block-depth count.
+    for (const tx of txs) {
+      tx.status = "confirmed";
+      logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
+    }
+  }
+  private async triggerEventModeSweepIfEligible(tx: any): Promise<void> {
+    if (tx.status !== "confirmed" || process.env.SWEEPER_MODE !== "event") {
+      return;
+    }
+
+    logger.info(
+      { txHash: tx.txHash, blockchain: tx.blockchain },
+      "Confirmed - triggering event-mode sweep",
+    );
+
+    const wallet = await Wallet.findOne({
+      blockchain: tx.blockchain,
+      address: tx.address,
+    });
+
+    if (!wallet) {
+      logger.warn(
+        { txHash: tx.txHash, address: tx.address, blockchain: tx.blockchain },
+        "No wallet found for confirmed deposit - cannot sweep",
+      );
+      return;
+    }
+
+    await SweepDispatcher.sweep({
+      wallet,
+      blockchain: tx.blockchain,
+      asset: tx.asset,
+      amount: parseFloat(tx.amount),
+    } satisfies ISweepPayload);
+  }
+}
+</file>
+
+<file path="services/depositService.ts">
+import { Wallet } from "../models/Wallet.js";
+import { Transaction } from "../models/Transaction.js";
+import { NotificationService } from "./notificationService.js";
+import { Blockchain, EVM_CHAINS } from "../types/index.js";
+import { logger } from "../config/logger.js";
+
+export class DepositService {
+  /**
+   * Centralized ingestion engine.
+   * Decouples raw blockchain parsing from business logic.
+   *
+   * @param blockchain The blockchain network (e.g., "SOLANA", "BSC")
+   * @param address The recipient user's deposit address
+   * @param txHash The transaction transaction ID / hash on-chain
+   * @param amount The transaction value as a string (to avoid floating-point loss)
+   * @param asset The asset symbol (e.g., "USDT", "SOL", "ETH")
+   * @param logIndex Unique position in block/tx (prevents duplicate runs for multi-transfer transactions)
+   * @param blockNumber Chronological block height (optional for account-polling networks like Solana & TON)
+   * @param memo Disambiguates users sharing one on-chain address (TON only - every other chain omits this)
+   */
+  public static async processDeposit(
+    blockchain: Blockchain,
+    address: string,
+    txHash: string,
+    amount: string,
+    asset: string,
+    logIndex: number,
+    blockNumber?: number,
+    memo?: string,
+  ): Promise<void> {
+    const normalizedAddress = EVM_CHAINS.includes(blockchain)
+      ? address.toLowerCase().trim()
+      : address.trim();
+
+    try {
+      // Verify recipient wallet exists in our system.
+      // For memo-based chains (TON), the address alone is shared across every
+      // user - memo is the actual disambiguator, and MUST be included in the
+      // lookup or this will silently match an arbitrary wallet on that address.
+      const walletQuery: Record<string, unknown> = {
+        address: normalizedAddress,
+        blockchain,
+      };
+      if (memo !== undefined) {
+        walletQuery.memo = memo;
+      }
+
+      const walletRecord = await Wallet.findOne(walletQuery);
+
+      if (!walletRecord) {
+        // Not our customer's address (or, for TON, no wallet matches this
+        // memo specifically); ignore safely
+        return;
+      }
+
+      // Persist transaction details
+      // If blockNumber is undefined, it won't be appended, avoiding validation errors
+      const createdTransaction = await Transaction.create({
+        txHash,
+        address: normalizedAddress,
+        blockchain,
+        amount,
+        userId: walletRecord.userId,
+        status: "detected",
+        asset,
+        logIndex,
+        ...(blockNumber !== undefined && { blockNumber }),
+        ...(memo !== undefined && { memo }),
+      });
+
+      await NotificationService.notifyStatusChange(createdTransaction);
+
+      logger.info(
+        {
+          blockchain,
+          userId: walletRecord.userId,
+          amount,
+          asset,
+          txHash,
+          ...(memo !== undefined && { memo }),
+        },
+        "deposit ingested",
+      );
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === 11000
+      ) {
+        return;
+      }
+
+      logger.error(
+        { err: error, blockchain, address: normalizedAddress, txHash },
+        "Critical ingestion failure",
+      );
+
+      throw error;
+    }
+  }
+}
+</file>
+
+<file path="services/notificationService.ts">
+import { queueDepositWebhook } from "./queue/webhookQueue.js";
+import { randomUUID } from "crypto";
+import { logger } from "../config/logger.js";
+import { ITransactionDocument } from "../models/Transaction.js";
+
+export class NotificationService {
+  public static async notifyStatusChange(tx: ITransactionDocument): Promise<void> {
+    try {
+      await queueDepositWebhook({
+        eventId: randomUUID(),
+        userId: tx.userId,
+        blockchain: tx.blockchain,
+        address: tx.address,
+        txHash: tx.txHash,
+        logIndex: tx.logIndex,
+        amount: tx.amount,
+        asset: tx.asset,
+        blockNumber: tx.blockNumber,
+        status: tx.status,
+      });
+
+      tx.notifiedAt = new Date();
+      await tx.save();
+    } catch (err) {
+      logger.error(
+        { err, txHash: tx.txHash, status: tx.status },
+        "Webhook enqueue failed - notification may be missing",
+      );
+      // Left with notifiedAt: null - see NotificationService.retryMissedNotifications
+    }
+  }
+
+  /**
+   * Finds transactions whose status was persisted but whose webhook never
+   * confirmed as enqueued (notifiedAt is still null), and retries them.
+   * Safe to call periodically - enqueueing is idempotent by job ID, so a
+   * transaction that actually did notify successfully but failed only on
+   * the notifiedAt save afterward won't cause a duplicate delivery.
+   */
+  public static async retryMissedNotifications(): Promise<void> {
+    const { Transaction } = await import("../models/Transaction.js");
+
+    const missed = await Transaction.find({
+      status: { $in: ["confirmed", "failed", "completed"] },
+      notifiedAt: null,
+    });
+
+    if (missed.length === 0) return;
+
+    logger.info({ count: missed.length }, "Retrying missed webhook notifications");
+
+    for (const tx of missed) {
+      await this.notifyStatusChange(tx);
+    }
+  }
+}
+</file>
+
+<file path="services/sweepDispatcher.ts">
+import { SweeperEngine } from "./sweeperEngine.js";
+import { AssetConfig } from "../models/AssetConfig.js";
+import { ISweepPayload } from "../types/index.js";
+import { logger } from "../config/logger.js";
+
+export class SweepDispatcher {
+  public static async sweep(params: ISweepPayload): Promise<void> {
+    if (process.env.ENABLE_SWEEPERS !== "true") {
+      logger.debug({ blockchain: params.blockchain, asset: params.asset }, "Sweep skipped - ENABLE_SWEEPERS is not true");
+      return;
+    }
+
+    const { wallet, blockchain, asset, amount } = params;
+    const walletId = wallet._id.toString(); // SweeperEngine's methods take a plain string id
+
+    try {
+      if (amount !== undefined) {
+        const config = await AssetConfig.findOne({ blockchain, symbol: asset });
+        if (config && amount < parseFloat(config.minSweepThreshold)) {
+          logger.info(
+            { blockchain, asset, amount, threshold: config.minSweepThreshold },
+            "Deposit below minSweepThreshold - skipping event-mode sweep",
+          );
+          return;
+        }
+      }
+
+      const isNativeAsset = this.isNativeSymbol(blockchain, asset);
+
+      switch (blockchain) {
+        case "ETHEREUM":
+          return isNativeAsset
+            ? await SweeperEngine.sweepEthereumDeposit(walletId)
+            : await SweeperEngine.sweepErc20Deposit(walletId, "ETHEREUM", asset);
+        case "BSC":
+          return isNativeAsset
+            ? await SweeperEngine.sweepBscDeposit(walletId)
+            : await SweeperEngine.sweepErc20Deposit(walletId, "BSC", asset);
+        case "TRON":
+          return isNativeAsset
+            ? await SweeperEngine.sweepTronDeposit(walletId)
+            : await SweeperEngine.sweepTrc20Deposit(walletId, asset);
+        case "BITCOIN":
+          return await SweeperEngine.sweepBitcoinDeposit(walletId);
+        case "SOLANA":
+          return await SweeperEngine.sweepSolanaDeposit(walletId);
+        case "TON":
+          return await SweeperEngine.sweepTonDeposit(walletId);
+      }
+    } catch (err) {
+      logger.error({ err, blockchain, asset, walletId }, "Sweep attempt failed");
+    }
+  }
+
+  private static isNativeSymbol(blockchain: string, symbol: string): boolean {
+    const nativeSymbols: Record<string, string> = {
+      ETHEREUM: "ETH", BSC: "BNB", TRON: "TRX", BITCOIN: "BTC", SOLANA: "SOL", TON: "TON",
+    };
+    return nativeSymbols[blockchain] === symbol;
+  }
+}
+</file>
+
+<file path="services/sweeperEngine.ts">
+import { ethers } from "ethers";
+import { TronWeb } from "tronweb";
+import * as bitcoin from "bitcoinjs-lib";
+import {
+  Connection,
+  PublicKey,
+  SystemProgram,
+  Transaction as SolanaTransaction,
+} from "@solana/web3.js";
+import { NotificationService } from "./notificationService.js";
+import { Wallet as WalletModel } from "../models/Wallet.js";
+import { Transaction as TransactionModel } from "../models/Transaction.js";
+import { logger } from "../config/logger.js";
+import { AppError } from "../utils/AppError.js";
+import { AssetConfig } from "../models/AssetConfig.js";
+
+const ERC20_ABI = [
+  "function transfer(address to, uint256 amount) returns (bool)",
+  "function balanceOf(address account) view returns (uint256)",
+];
+
+const EVM_NATIVE_CONFIG: Record<
+  "ETHEREUM" | "BSC",
+  { rpcEnvVar: string; hotWalletEnvVar: string }
+> = {
+  ETHEREUM: {
+    rpcEnvVar: "ETH_RPC_URL",
+    hotWalletEnvVar: "HOT_WALLET_ADDRESS_ETHEREUM",
+  },
+  BSC: {
+    rpcEnvVar: "BSC_RPC_URL",
+    hotWalletEnvVar: "HOT_WALLET_ADDRESS_BSC",
+  },
+};
+
+export class SweeperEngine {
+  public static async sweepEthereumDeposit(walletId: string): Promise<void> {
+    return this.sweepEvmNativeDeposit(walletId, "ETHEREUM");
+  }
+
+  public static async sweepBscDeposit(walletId: string): Promise<void> {
+    return this.sweepEvmNativeDeposit(walletId, "BSC");
+  }
+
+  private static async sweepEvmNativeDeposit(
+    walletId: string,
+    blockchain: "ETHEREUM" | "BSC",
+  ): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== blockchain) {
+      throw new AppError(
+        `sweepEvmNativeDeposit(${blockchain}) called with a ${wallet.blockchain} wallet`,
+        400,
+      );
+    }
+
+    // Gate everything on this system having actually recorded at least one
+    // deposit for this address - never sweep purely off live chain balance.
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain,
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address, blockchain },
+        "No recorded deposits eligible to sweep - skipping",
+      );
+      return;
+    }
+
+    const { rpcEnvVar, hotWalletEnvVar } = EVM_NATIVE_CONFIG[blockchain];
+    const rpcUrl = process.env[rpcEnvVar];
+    const hotWalletAddress = process.env[hotWalletEnvVar];
+
+    if (!rpcUrl) throw new AppError(`${rpcEnvVar} is not configured`, 500);
+    if (!hotWalletAddress)
+      throw new AppError(`${hotWalletEnvVar} is not configured`, 500);
+
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const balance = await provider.getBalance(wallet.address);
+
+    if (balance === 0n) {
+      logger.info(
+        { address: wallet.address, blockchain },
+        "Nothing to sweep - zero balance",
+      );
+      return;
+    }
+
+    const feeData = await provider.getFeeData();
+    const gasLimit = 21000n;
+    const maxFeePerGas = feeData.maxFeePerGas ?? ethers.parseUnits("5", "gwei");
+    const maxPriorityFeePerGas =
+      feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1", "gwei");
+    const estimatedFee = gasLimit * maxFeePerGas;
+
+    if (balance <= estimatedFee) {
+      logger.warn(
+        {
+          address: wallet.address,
+          blockchain,
+          balance: balance.toString(),
+          estimatedFee: estimatedFee.toString(),
+        },
+        "Balance too low to cover gas - needs seeding first (not yet implemented)",
+      );
+      return;
+    }
+
+    const sweepAmount = balance - estimatedFee;
+    const nonce = await provider.getTransactionCount(wallet.address, "pending");
+    const network = await provider.getNetwork();
+
+    const unsignedTx = ethers.Transaction.from({
+      to: hotWalletAddress,
+      value: sweepAmount,
+      gasLimit,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+      chainId: network.chainId,
+      type: 2,
+    });
+
+    logger.info(
+      {
+        address: wallet.address,
+        blockchain,
+        sweepAmount: sweepAmount.toString(),
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for sweep",
+    );
+    logger.info(
+      { derivationIndex: wallet.derivationIndex, blockchain },
+      "Sending to Vault for signing",
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: wallet.blockchain,
+          derivationIndex: wallet.derivationIndex,
+          unsignedTx: unsignedTx.unsignedSerialized,
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    }
+
+    const { signedTx } = (await response.json()) as { signedTx: string };
+
+    const recoveredSender = ethers.Transaction.from(signedTx).from;
+    logger.info(
+      { expectedAddress: wallet.address, recoveredSender, blockchain },
+      "Verifying signed transaction sender matches the deposit address",
+    );
+
+    if (recoveredSender?.toLowerCase() !== wallet.address.toLowerCase()) {
+      throw new AppError(
+        `Signature mismatch: expected ${wallet.address}, signed transaction recovers to ${recoveredSender}`,
+        500,
+      );
+    }
+
+    const broadcastResult = await provider.broadcastTransaction(signedTx);
+
+    logger.info(
+      {
+        address: wallet.address,
+        blockchain,
+        sweepTxHash: broadcastResult.hash,
+      },
+      "Sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  public static async sweepTronDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "TRON") {
+      throw new AppError("sweepTronDeposit only handles TRON wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "TRON",
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No recorded TRON deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+    if (!hotWalletAddress) {
+      throw new AppError("HOT_WALLET_ADDRESS_TRON is not configured", 500);
+    }
+
+    const tronWeb = new TronWeb({ fullHost: process.env.TRON_RPC_URL });
+
+    const balanceSun = await tronWeb.trx.getBalance(wallet.address);
+    if (balanceSun === 0) {
+      logger.info(
+        { address: wallet.address },
+        "Nothing to sweep - zero TRX balance",
+      );
+      return;
+    }
+
+    // TRON's account-level fee is bandwidth-based, not fixed like EVM gas.
+    // A safe fixed buffer avoids needing to model bandwidth precisely for
+    // a first pass - revisit with real bandwidth estimation if this proves
+    // too conservative or transactions start failing for insufficient fee.
+    const feeBufferSun = 1_000_000; // 1 TRX, comfortably covers a simple transfer
+    if (balanceSun <= feeBufferSun) {
+      logger.warn(
+        { address: wallet.address, balanceSun },
+        "Balance too low to cover TRON fee buffer",
+      );
+      return;
+    }
+
+    const sweepAmountSun = balanceSun - feeBufferSun;
+
+    // Build the unsigned transaction via TRON's own RPC - there's no
+    // client-side tx-building library the way ethers builds EVM txs.
+    const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
+      hotWalletAddress,
+      sweepAmountSun,
+      wallet.address,
+    );
+
+    logger.info(
+      {
+        address: wallet.address,
+        sweepAmountSun,
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for TRON sweep",
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "TRON",
+          derivationIndex: wallet.derivationIndex,
+          unsignedTx: JSON.stringify(unsignedTx),
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    }
+
+    const { signedTx } = (await response.json()) as { signedTx: string };
+    const parsedSignedTx = JSON.parse(signedTx);
+
+    const broadcastResult =
+      await tronWeb.trx.sendRawTransaction(parsedSignedTx);
+
+    if (!broadcastResult.result) {
+      throw new AppError(
+        `TRON broadcast failed: ${JSON.stringify(broadcastResult)}`,
+        500,
+      );
+    }
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "TRON sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  public static async sweepBitcoinDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "BITCOIN") {
+      throw new AppError(
+        "sweepBitcoinDeposit only handles BITCOIN wallets",
+        400,
+      );
+    }
+
+    // Gate everything on this system having actually recorded deposits for
+    // this address - never discover funds purely from chain state.
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "BITCOIN",
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No recorded BTC deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_BITCOIN;
+    if (!hotWalletAddress) {
+      throw new AppError("HOT_WALLET_ADDRESS_BITCOIN is not configured", 500);
+    }
+
+    // Verify each recorded deposit is still an unspent output - Alchemy's
+    // Bitcoin API has no scantxoutset/address-index, so we check exactly the
+    // outputs our own records point to, rather than discovering UTXOs blind.
+    const utxos: { txid: string; vout: number; valueSats: number }[] = [];
+
+    for (const deposit of eligibleDeposits) {
+      const txout = await this.bitcoinRpcCall("gettxout", [
+        deposit.txHash,
+        deposit.logIndex,
+        true,
+      ]);
+
+      if (!txout) {
+        logger.warn(
+          { txHash: deposit.txHash, logIndex: deposit.logIndex },
+          "Recorded deposit's UTXO is already spent - skipping",
+        );
+        continue;
+      }
+
+      utxos.push({
+        txid: deposit.txHash,
+        vout: deposit.logIndex,
+        valueSats: Math.round(txout.value * 1e8),
+      });
+    }
+
+    if (utxos.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No unspent UTXOs among eligible deposits",
+      );
+      return;
+    }
+
+    const network = bitcoin.networks.testnet; // matches BITCOIN_XPUB's coin type (1') - see generate-test-keys-btc.mjs
+    const psbt = new bitcoin.Psbt({ network });
+
+    let totalInputSats = 0n;
+    for (const utxo of utxos) {
+      totalInputSats += BigInt(utxo.valueSats);
+      psbt.addInput({
+        hash: utxo.txid,
+        index: utxo.vout,
+        witnessUtxo: {
+          script: bitcoin.address.toOutputScript(wallet.address, network),
+          value: BigInt(utxo.valueSats),
+        },
+      });
+    }
+
+    // Rough fee estimate - swap for a real estimatesmartfee call before
+    // trusting this beyond testnet.
+    const feeRateSatPerVByte = 10n;
+    const estimatedVBytes = BigInt(110 + (utxos.length - 1) * 68);
+    const estimatedFeeSats = feeRateSatPerVByte * estimatedVBytes;
+
+    if (totalInputSats <= estimatedFeeSats) {
+      logger.warn(
+        {
+          address: wallet.address,
+          totalInputSats: totalInputSats.toString(),
+          estimatedFeeSats: estimatedFeeSats.toString(),
+        },
+        "UTXO total too small to cover fee",
+      );
+      return;
+    }
+
+    const sweepAmountSats = totalInputSats - estimatedFeeSats;
+    psbt.addOutput({ address: hotWalletAddress, value: sweepAmountSats });
+
+    logger.info(
+      {
+        address: wallet.address,
+        sweepAmountSats: sweepAmountSats.toString(),
+        utxoCount: utxos.length,
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for BTC sweep",
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "BITCOIN",
+          derivationIndex: wallet.derivationIndex,
+          unsignedTx: psbt.toBase64(),
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    }
+
+    const { signedTx } = (await response.json()) as { signedTx: string }; // finalized raw tx hex
+
+    const broadcastResult = await this.bitcoinRpcCall("sendrawtransaction", [
+      signedTx,
+    ]);
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult },
+      "BTC sweep transaction broadcast",
+    );
+
+    // Scoped to exactly the deposits that authorized this sweep.
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  private static async bitcoinRpcCall(
+    method: string,
+    params: unknown[],
+  ): Promise<any> {
+    const res = await fetch(process.env.BTC_RPC_URL!, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "sweeper", method, params }),
+    });
+    const data: any = await res.json();
+    if (data.error)
+      throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+    return data.result;
+  }
+
+  public static async sweepTonDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "TON") {
+      throw new AppError("sweepTonDeposit only handles TON wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "TON",
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No confirmed TON deposits eligible to sweep",
+      );
+      return;
+    }
+
+    // No on-chain transfer: TON_MASTER_ADDRESS already IS the hot wallet for
+    // this chain - every user deposits directly into it via memo. "Sweeping"
+    // here is purely the bookkeeping transition to completed, so TON behaves
+    // consistently with every other chain's status lifecycle rather than
+    // staying stuck at "confirmed" forever.
+    //
+    // If TON_MASTER_ADDRESS and the real hot/cold wallet are ever split, the
+    // real transfer (build unsigned tx, Vault signs, broadcast) belongs here,
+    // gated the same way as every other chain.
+
+    logger.info(
+      { address: wallet.address, memoCount: eligibleDeposits.length },
+      "Marking TON deposits completed (no on-chain transfer - master address is the hot wallet)",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  public static async sweepSolanaDeposit(walletId: string): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "SOLANA") {
+      throw new AppError("sweepSolanaDeposit only handles SOLANA wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "SOLANA",
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address },
+        "No recorded Solana deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_SOLANA;
+    if (!hotWalletAddress) {
+      throw new AppError("HOT_WALLET_ADDRESS_SOLANA is not configured", 500);
+    }
+
+    const connection = new Connection(process.env.SOLANA_RPC_URL!, "confirmed");
+    const depositPubkey = new PublicKey(wallet.address);
+    const hotWalletPubkey = new PublicKey(hotWalletAddress);
+
+    const balanceLamports = await connection.getBalance(depositPubkey);
+    if (balanceLamports === 0) {
+      logger.info(
+        { address: wallet.address },
+        "Nothing to sweep - zero balance",
+      );
+      return;
+    }
+
+    // No gas-seeding needed - the hot wallet pays the fee as feePayer,
+    // the deposit address only authorizes the transfer of its own balance.
+    // Sweep the full balance; rent-exemption isn't a concern here since a
+    // plain system account is allowed to go to exactly 0.
+    const { blockhash } = await connection.getLatestBlockhash();
+    const transaction = new SolanaTransaction({
+      feePayer: hotWalletPubkey,
+      recentBlockhash: blockhash,
+    }).add(
+      SystemProgram.transfer({
+        fromPubkey: depositPubkey,
+        toPubkey: hotWalletPubkey,
+        lamports: balanceLamports,
+      }),
+    );
+
+    const messageBytes = transaction.compileMessage().serialize();
+    const messageBase64 = messageBytes.toString("base64");
+
+    logger.info(
+      {
+        address: wallet.address,
+        sweepAmountLamports: balanceLamports,
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signatures for Solana sweep",
+    );
+
+    const depositSignature = await this.requestSolanaSignature(
+      wallet.address,
+      messageBase64,
+    );
+    const hotWalletSignature = await this.requestSolanaSignature(
+      hotWalletAddress,
+      messageBase64,
+    );
+
+    transaction.addSignature(
+      depositPubkey,
+      Buffer.from(depositSignature, "base64"),
+    );
+    transaction.addSignature(
+      hotWalletPubkey,
+      Buffer.from(hotWalletSignature, "base64"),
+    );
+
+    const rawTx = transaction.serialize();
+    const txHash = await connection.sendRawTransaction(rawTx);
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: txHash },
+      "Solana sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  private static async requestSolanaSignature(
+    address: string,
+    messageBase64: string,
+  ): Promise<string> {
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-solana-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({ address, message: messageBase64 }),
+      },
+    );
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new AppError(
+        `Vault Solana signing failed for ${address}: ${errorBody}`,
+        response.status,
+      );
+    }
+
+    const { signature } = (await response.json()) as { signature: string };
+    return signature;
+  }
+
+  public static async sweepTrc20Deposit(
+    walletId: string,
+    tokenSymbol: string,
+  ): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== "TRON") {
+      throw new AppError("sweepTrc20Deposit only handles TRON wallets", 400);
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain: "TRON",
+      asset: tokenSymbol,
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "No confirmed TRC20 deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const tokenConfig = await AssetConfig.findOne({
+      blockchain: "TRON",
+      symbol: tokenSymbol,
+      type: "TOKEN",
+    });
+    if (!tokenConfig?.contractAddress) {
+      throw new AppError(
+        `No AssetConfig found for ${tokenSymbol} on TRON`,
+        404,
+      );
+    }
+
+    const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+    if (!hotWalletAddress)
+      throw new AppError("HOT_WALLET_ADDRESS_TRON is not configured", 500);
+
+    const tronWeb = new TronWeb({ fullHost: process.env.TRON_RPC_URL });
+    const contract = await tronWeb.contract().at(tokenConfig.contractAddress);
+    // const tokenBalance: bigint = await contract
+    //   .balanceOf(wallet.address)
+    //   .call();
+    const tokenBalance: bigint = await contract.balanceOf(wallet.address).call({
+      from: wallet.address,
+    });
+    if (tokenBalance === 0n) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "Nothing to sweep - zero TRC20 balance",
+      );
+      return;
+    }
+
+    // TRC20 transfers consume energy, not bandwidth alone. A deposit
+    // address with no delegated/staked energy pays for it in burned TRX
+    // instead - checking real energy availability requires
+    // getAccountResources; for a first pass, seed a flat TRX buffer
+    // whenever the account has none, rather than modeling exact energy
+    // cost precisely.
+    const energyBufferSun = 15_000_000; // ~15 TRX, comfortably covers one TRC20 transfer burned as bandwidth/energy fallback
+    const trxBalance = await tronWeb.trx.getBalance(wallet.address);
+
+    if (trxBalance < energyBufferSun) {
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "seeding_gas" } },
+      );
+
+      logger.info(
+        { address: wallet.address, trxBalance },
+        "Seeding TRX before TRC20 sweep (covers energy/bandwidth fallback cost)",
+      );
+      await this.seedTronNative(
+        wallet.address,
+        energyBufferSun - trxBalance,
+        tronWeb,
+        hotWalletAddress,
+      );
+
+      // Seeding succeeded - revert to confirmed so the eligibility query for
+      // the actual TRC20 transfer that follows still finds these records.
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "confirmed" } },
+      );
+    }
+
+    const unsignedTx = await tronWeb.transactionBuilder.triggerSmartContract(
+      tokenConfig.contractAddress,
+      "transfer(address,uint256)",
+      {},
+      [
+        { type: "address", value: hotWalletAddress },
+        { type: "uint256", value: tokenBalance.toString() },
+      ],
+      wallet.address,
+    );
+
+    logger.info(
+      {
+        address: wallet.address,
+        tokenSymbol,
+        tokenBalance: tokenBalance.toString(),
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for TRC20 sweep",
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "TRON",
+          derivationIndex: wallet.derivationIndex,
+          unsignedTx: JSON.stringify(unsignedTx.transaction),
+        }),
+      },
+    );
+
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+    const parsedSignedTx = JSON.parse(signedTx);
+
+    const broadcastResult =
+      await tronWeb.trx.sendRawTransaction(parsedSignedTx);
+    if (!broadcastResult.result) {
+      throw new AppError(
+        `TRC20 broadcast failed: ${JSON.stringify(broadcastResult)}`,
+        500,
+      );
+    }
+
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "TRC20 sweep transaction broadcast",
+    );
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+
+  private static async seedTronNative(
+    depositAddress: string,
+    amountSun: number,
+    tronWeb: InstanceType<typeof TronWeb>,
+    hotWalletAddress: string,
+  ): Promise<void> {
+    const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
+      depositAddress,
+      amountSun,
+      hotWalletAddress,
+    );
+
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({
+          blockchain: "TRON",
+          derivationIndex: -1,
+          unsignedTx: JSON.stringify(unsignedTx),
+        }),
+      },
+    );
+
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+
+    const broadcastResult = await tronWeb.trx.sendRawTransaction(
+      JSON.parse(signedTx),
+    );
+    if (!broadcastResult.result) {
+      throw new AppError(
+        `TRX seeding broadcast failed: ${JSON.stringify(broadcastResult)}`,
+        500,
+      );
+    }
+    logger.info(
+      { depositAddress, seedTxHash: broadcastResult.txid },
+      "TRX seeding transaction broadcast",
+    );
+  }
+
+  public static async sweepErc20Deposit(
+    walletId: string,
+    blockchain: "ETHEREUM" | "BSC",
+    tokenSymbol: string,
+  ): Promise<void> {
+    const wallet = await WalletModel.findById(walletId);
+    if (!wallet) throw new AppError("Wallet not found", 404);
+    if (wallet.blockchain !== blockchain) {
+      throw new AppError(
+        `Wallet is on ${wallet.blockchain}, not ${blockchain}`,
+        400,
+      );
+    }
+
+    const eligibleDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain,
+      asset: tokenSymbol,
+      status: "confirmed",
+    });
+
+    if (eligibleDeposits.length === 0) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "No confirmed token deposits eligible to sweep",
+      );
+      return;
+    }
+
+    const tokenConfig = await AssetConfig.findOne({
+      blockchain,
+      symbol: tokenSymbol,
+      type: "TOKEN",
+    });
+    if (!tokenConfig?.contractAddress) {
+      throw new AppError(
+        `No AssetConfig found for ${tokenSymbol} on ${blockchain}`,
+        404,
+      );
+    }
+
+    const { rpcEnvVar, hotWalletEnvVar } = EVM_NATIVE_CONFIG[blockchain];
+    const rpcUrl = process.env[rpcEnvVar];
+    const hotWalletAddress = process.env[hotWalletEnvVar];
+    if (!rpcUrl) throw new AppError(`${rpcEnvVar} is not configured`, 500);
+    if (!hotWalletAddress)
+      throw new AppError(`${hotWalletEnvVar} is not configured`, 500);
+
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const tokenContract = new ethers.Contract(
+      tokenConfig.contractAddress,
+      ERC20_ABI,
+      provider,
+    );
+
+    const tokenBalance: bigint = await tokenContract.balanceOf(wallet.address);
+    if (tokenBalance === 0n) {
+      logger.info(
+        { address: wallet.address, tokenSymbol },
+        "Nothing to sweep - zero token balance",
+      );
+      return;
+    }
+
+    const feeData = await provider.getFeeData();
+    const maxFeePerGas =
+      feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
+    const maxPriorityFeePerGas =
+      feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
+    const transferGasLimit = tokenConfig.estimatedGasLimit
+      ? BigInt(tokenConfig.estimatedGasLimit)
+      : 65000n;
+    const requiredNativeForGas = transferGasLimit * maxFeePerGas;
+
+    const nativeBalance = await provider.getBalance(wallet.address);
+    if (nativeBalance < requiredNativeForGas) {
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "seeding_gas" } },
+      );
+
+      logger.info(
+        {
+          address: wallet.address,
+          nativeBalance: nativeBalance.toString(),
+          requiredNativeForGas: requiredNativeForGas.toString(),
+        },
+        "Seeding gas before token sweep",
+      );
+      await this.seedEvmNativeGas(
+        blockchain,
+        wallet.address,
+        requiredNativeForGas - nativeBalance,
+        provider,
+        hotWalletAddress,
+      );
+
+      // Seeding succeeded - revert to confirmed so the eligibility query below
+      // (which filters on "confirmed") still finds these records for the
+      // actual token transfer that follows.
+      await TransactionModel.updateMany(
+        { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+        { $set: { status: "confirmed" } },
+      );
+    }
+    const nonce = await provider.getTransactionCount(wallet.address, "pending");
+    const network = await provider.getNetwork();
+    const transferData = tokenContract.interface.encodeFunctionData(
+      "transfer",
+      [hotWalletAddress, tokenBalance],
+    );
+
+    const unsignedTx = ethers.Transaction.from({
+      to: tokenConfig.contractAddress,
+      data: transferData,
+      value: 0n,
+      gasLimit: transferGasLimit,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+      chainId: network.chainId,
+      type: 2,
+    });
+
+    logger.info(
+      {
+        address: wallet.address,
+        blockchain,
+        tokenSymbol,
+        tokenBalance: tokenBalance.toString(),
+        eligibleDepositCount: eligibleDeposits.length,
+      },
+      "Requesting Vault signature for token sweep",
+    );
+
+    const signedTx = await this.requestEvmVaultSignature(
+      blockchain,
+      wallet.derivationIndex,
+      unsignedTx.unsignedSerialized,
+    );
+    this.assertEvmSignerMatches(signedTx, wallet.address);
+
+    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    logger.info(
+      {
+        address: wallet.address,
+        tokenSymbol,
+        sweepTxHash: broadcastResult.hash,
+      },
+      "Token sweep transaction broadcast",
+    );
+    await broadcastResult.wait();
+
+    await TransactionModel.updateMany(
+      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+      { $set: { status: "completed" } },
+    );
+
+    for (const deposit of eligibleDeposits) {
+      deposit.status = "completed";
+      await NotificationService.notifyStatusChange(deposit);
+    }
+  }
+  public static async sweepBep20Deposit(
+    walletId: string,
+    tokenSymbol: string,
+  ): Promise<void> {
+    return this.sweepErc20Deposit(walletId, "BSC", tokenSymbol);
+  }
+  private static async seedEvmNativeGas(
+    blockchain: "ETHEREUM" | "BSC",
+    depositAddress: string,
+    amount: bigint,
+    provider: ethers.JsonRpcProvider,
+    hotWalletAddress: string,
+  ): Promise<void> {
+    const feeData = await provider.getFeeData();
+    const gasLimit = 21000n;
+    const maxFeePerGas =
+      feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
+    const maxPriorityFeePerGas =
+      feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
+
+    const nonce = await provider.getTransactionCount(
+      hotWalletAddress,
+      "pending",
+    );
+    const network = await provider.getNetwork();
+
+    const unsignedTx = ethers.Transaction.from({
+      to: depositAddress,
+      value: amount,
+      gasLimit,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+      chainId: network.chainId,
+      type: 2,
+    });
+
+    const signedTx = await this.requestEvmVaultSignature(
+      blockchain,
+      -1,
+      unsignedTx.unsignedSerialized,
+    );
+    this.assertEvmSignerMatches(signedTx, hotWalletAddress);
+
+    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    logger.info(
+      { depositAddress, blockchain, seedTxHash: broadcastResult.hash },
+      "Gas seeding transaction broadcast",
+    );
+    await broadcastResult.wait(); // must confirm before the token transfer can use this gas
+  }
+
+  private static async requestEvmVaultSignature(
+    blockchain: string,
+    derivationIndex: number,
+    unsignedTx: string,
+  ): Promise<string> {
+    const response = await fetch(
+      `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+        },
+        body: JSON.stringify({ blockchain, derivationIndex, unsignedTx }),
+      },
+    );
+    if (!response.ok)
+      throw new AppError(
+        `Vault signing request failed: ${response.status}`,
+        response.status,
+      );
+    const { signedTx } = (await response.json()) as { signedTx: string };
+    return signedTx;
+  }
+
+  private static assertEvmSignerMatches(
+    signedTx: string,
+    expectedAddress: string,
+  ): void {
+    const recoveredSender = ethers.Transaction.from(signedTx).from;
+    if (recoveredSender?.toLowerCase() !== expectedAddress.toLowerCase()) {
+      throw new AppError(
+        `Signature mismatch: expected ${expectedAddress}, got ${recoveredSender}`,
+        500,
+      );
+    }
+  }
+}
+</file>
+
+<file path="services/sweepScheduler.ts">
+import { Wallet } from "../models/Wallet.js";
+import { Transaction } from "../models/Transaction.js";
+import { AssetConfig } from "../models/AssetConfig.js";
+import { SweepDispatcher } from "./sweepDispatcher.js";
+import {
+  Blockchain,
+  BLOCKCHAIN_VALUES,
+  ISweepPayload,
+} from "../types/index.js";
+import { logger } from "../config/logger.js";
+
+function isBlockchain(value: string): value is Blockchain {
+  return (BLOCKCHAIN_VALUES as readonly string[]).includes(value);
+}
+
+export class SweepScheduler {
+  private isRunning = false;
+  private intervalMs: number;
+
+  constructor(intervalMs?: number) {
+    this.intervalMs = intervalMs ?? this.resolveInterval();
+  }
+
+  private resolveInterval(): number {
+    if (process.env.SWEEPER_MODE === "scheduled") {
+      return Number(process.env.SWEEP_INTERVAL_MS) || 4 * 60 * 60 * 1000; // primary trigger - every 4h by default
+    }
+    return Number(process.env.SWEEP_CATCHUP_INTERVAL_MS) || 30 * 60 * 1000; // event mode: catch-up net, 30 min default
+  }
+
+  public start(): void {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.loop();
+    logger.info({ intervalMs: this.intervalMs }, "SweepScheduler starting");
+  }
+
+  public stop(): void {
+    this.isRunning = false;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.isRunning) {
+      try {
+        await this.runSweepPass();
+      } catch (err) {
+        logger.error({ err }, "Sweep pass failed");
+      }
+      await new Promise((r) => setTimeout(r, this.intervalMs));
+    }
+  }
+
+  private async runSweepPass(): Promise<void> {
+    const stuckThresholdMs = Number(process.env.SEEDING_GAS_STUCK_THRESHOLD_MS) || 15 * 60 * 1000; // 15 min
+    const stuckCutoff = new Date(Date.now() - stuckThresholdMs);
+
+    // "confirmed" is the normal, ready-to-sweep state. A "seeding_gas"
+    // record older than the threshold means a prior sweep attempt started
+    // seeding and never completed (crash, network failure, expired tx) -
+    // treat it as retry-eligible rather than permanently stuck.
+    const eligibleTxs = await Transaction.find({
+      $or: [
+        { status: "confirmed" },
+        { status: "seeding_gas", updatedAt: { $lt: stuckCutoff } },
+      ],
+    });
+
+    if (eligibleTxs.length === 0) return;
+
+    const stuckCount = eligibleTxs.filter((tx) => tx.status === "seeding_gas").length;
+    if (stuckCount > 0) {
+      logger.warn({ stuckCount }, "Found deposits stuck in seeding_gas past threshold - attempting retry");
+    }
+
+    // Group by wallet+asset, respecting each asset's minSweepThreshold
+    // before even attempting a sweep - avoids a wasted call for dust
+    // deposits.
+    const byWallet = new Map<string, typeof eligibleTxs>();
+    for (const tx of eligibleTxs) {
+      const key = `${tx.blockchain}:${tx.address}:${tx.asset}`;
+      const list = byWallet.get(key) ?? [];
+      list.push(tx);
+      byWallet.set(key, list);
+    }
+
+    for (const [key, txs] of byWallet) {
+      const [blockchainRaw, address, asset] = key.split(":");
+
+      if (!isBlockchain(blockchainRaw)) {
+        logger.error({ key }, "Malformed sweep group key - skipping");
+        continue;
+      }
+      const blockchain = blockchainRaw; // narrowed to Blockchain
+
+      const config = await AssetConfig.findOne({ blockchain, symbol: asset });
+      const total = txs.reduce((sum, tx) => sum + parseFloat(tx.amount), 0);
+
+      if (config && total < parseFloat(config.minSweepThreshold)) {
+        continue; // below threshold, leave for a future pass to accumulate
+      }
+
+      const wallet = await Wallet.findOne({ blockchain, address });
+      if (!wallet) continue;
+
+      await SweepDispatcher.sweep({
+        wallet,
+        blockchain,
+        asset,
+      } satisfies ISweepPayload);
+    }
+  }
+}
+</file>
+
+<file path="services/walletService.ts">
+import { Wallet } from "../models/Wallet.js";
+import { SolanaPool } from "../models/SolanaPool.js";
+import { AddressService } from "./addressService.js";
+import { redisClient } from "../config/redis.js";
+import { Blockchain } from "../types/index.js"; // Importing your centralized type!
+import { AppError } from "../utils/AppError.js";
+import { logger } from "../config/logger.js";
+
+export class WalletService {
+  /**
+   * Safe helper to normalize address casing for Redis sets based on the network type
+   */
+  public static formatScannerAddress(
+    address: string,
+    blockchain: Blockchain,
+  ): string {
+    if (blockchain === "ETHEREUM" || blockchain === "BSC") {
+      return address.toLowerCase();
+    }
+    return address; // Keep original case for BTC, SOL, TON, TRON
+  }
+
+  /**
+   * Retrieves an existing deposit address configuration for a user or
+   * allocates a fresh one safely, keeping the high-speed Redis scanner cache warm.
+   */
+  public static async getOrCreateAddress(
+    userId: string,
+    blockchain: Blockchain, // Explicitly typed with your core Blockchain type!
+  ): Promise<string | { address: string; memo: string }> {
+    // 1. Check database for an existing wallet mapping
+    const existingWallet = await Wallet.findOne({ userId, blockchain });
+    if (existingWallet) {
+      if (blockchain === "TON") {
+        return AddressService.generateTonMemoConfig(
+          existingWallet.address,
+          existingWallet.derivationIndex,
+        );
+      }
+      return existingWallet.address;
+    }
+
+    // 2. Route Solana explicitly to the pre-generated pool allocation pipeline
+    if (blockchain === "SOLANA") {
+      return await this.allocateSolanaFromPool(userId);
+    }
+
+    // 3. Race-Condition Proof Index Synchronization
+    const indexKey = `wallet:next_index:${blockchain}`;
+    const lockKey = `wallet:lock:${blockchain}`;
+
+    const exists = await redisClient.exists(indexKey);
+    if (!exists) {
+      const acquiredLock = await redisClient.set(lockKey, "locked", {
+        NX: true,
+        EX: 5,
+      });
+      if (acquiredLock) {
+        try {
+          const stillNotExists = !(await redisClient.exists(indexKey));
+          if (stillNotExists) {
+            const highestWallet = await Wallet.findOne({ blockchain }).sort({
+              derivationIndex: -1,
+            });
+            const startIndex = highestWallet
+              ? highestWallet.derivationIndex + 1
+              : 0;
+            await redisClient.set(indexKey, startIndex);
+          }
+        } finally {
+          await redisClient.del(lockKey);
+        }
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return this.getOrCreateAddress(userId, blockchain);
+      }
+    }
+
+    const rawNextIndex = await redisClient.incr(indexKey);
+    const nextIndex = rawNextIndex - 1; // Convert to 0-based index
+
+    // 4. Cryptographic Derivation Routing
+    let derivedAddress = "";
+    let memo: string | undefined = undefined;
+    const xpub = process.env[`${blockchain}_XPUB`];
+    const tonMasterAddress = process.env.TON_MASTER_ADDRESS;
+
+    switch (blockchain) {
+      case "ETHEREUM":
+      case "BSC":
+        derivedAddress = AddressService.generateEVMAddress(xpub!, nextIndex);
+        break;
+      case "TRON":
+        derivedAddress = AddressService.generateTronAddress(xpub!, nextIndex);
+        break;
+      case "BITCOIN":
+        derivedAddress = AddressService.generateBitcoinAddress(
+          xpub!,
+          nextIndex,
+        );
+        break;
+      case "TON":
+        derivedAddress = tonMasterAddress!;
+        const tonConfig = AddressService.generateTonMemoConfig(
+          derivedAddress,
+          nextIndex,
+        );
+        memo = tonConfig.memo;
+        break;
+      default:
+        throw new AppError(
+          `Unsupported blockchain routing path: ${blockchain}`,
+          400,
+        );
+    }
+
+    // 5. Atomic Storage & Redis Warmup Integration
+    try {
+      await Wallet.create({
+        userId,
+        blockchain,
+        address: derivedAddress,
+        derivationIndex: nextIndex,
+        memo: memo,
+      });
+
+      const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
+      const formattedAddressForCache = this.formatScannerAddress(
+        derivedAddress,
+        blockchain,
+      );
+      await redisClient.sAdd(cacheKey, formattedAddressForCache);
+    } catch (dbError: any) {
+      if (dbError.code === 11000) {
+        await redisClient.decr(indexKey);
+
+        const fallbackWallet = await Wallet.findOne({ userId, blockchain });
+        if (fallbackWallet) {
+          if (blockchain === "TON") {
+            return AddressService.generateTonMemoConfig(
+              fallbackWallet.address,
+              fallbackWallet.derivationIndex,
+            );
+          }
+          return fallbackWallet.address;
+        }
+      }
+      throw dbError;
+    }
+
+    if (blockchain === "TON") {
+      return { address: derivedAddress, memo: memo! };
+    }
+
+    return derivedAddress;
+  }
+
+  /**
+   * Secure Solana Allocation Strategy
+   */
+  private static async allocateSolanaFromPool(userId: string): Promise<string> {
+    let poolWallet = await SolanaPool.findOneAndUpdate(
+      { isAllocated: false },
+      {
+        $set: {
+          isAllocated: true,
+          assignedToUser: userId,
+          allocatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after", sort: { derivationIndex: 1 } },
+    );
+
+    if (!poolWallet) {
+      poolWallet = await this.replenishAndAllocate(userId);
+    }
+
+    // Mirror the allocation into Wallet - this is what DepositService and
+    // every read-endpoint query against, not SolanaPool directly.
+    try {
+      await Wallet.create({
+        userId,
+        blockchain: "SOLANA",
+        address: poolWallet.address,
+        derivationIndex: poolWallet.derivationIndex,
+      });
+    } catch (dbError: any) {
+      if (dbError.code === 11000) {
+        // A Wallet already exists for this user+chain (race with another
+        // concurrent request) - the SolanaPool row we just claimed is now
+        // orphaned as allocated-but-unlinked. Not ideal, but safe: return
+        // the existing wallet's address rather than the one we just claimed.
+        const existing = await Wallet.findOne({ userId, blockchain: "SOLANA" });
+        if (existing) {
+          const cacheKey = "scanner:addresses:solana";
+          await redisClient.sAdd(
+            cacheKey,
+            this.formatScannerAddress(existing.address, "SOLANA"),
+          );
+          return existing.address;
+        }
+      }
+      throw dbError;
+    }
+
+    const cacheKey = "scanner:addresses:solana";
+    const formattedAddressForCache = this.formatScannerAddress(
+      poolWallet.address,
+      "SOLANA",
+    );
+    await redisClient.sAdd(cacheKey, formattedAddressForCache);
+
+    return poolWallet.address;
+  }
+
+  private static async replenishAndAllocate(userId: string) {
+    const lockKey = "wallet:lock:solana-replenish";
+    const lockAcquired = await redisClient.set(lockKey, "1", {
+      NX: true,
+      EX: 30, // safety TTL in case the holder crashes mid-replenish
+    });
+
+    if (!lockAcquired) {
+      // Someone else is already replenishing - wait briefly and retry the allocation
+      // instead of also calling the Vault ourselves.
+      await new Promise((r) => setTimeout(r, 2000));
+      const poolWallet = await SolanaPool.findOneAndUpdate(
+        { isAllocated: false },
+        {
+          $set: {
+            isAllocated: true,
+            assignedToUser: userId,
+            allocatedAt: new Date(),
+          },
+        },
+        { returnDocument: "after", sort: { derivationIndex: 1 } },
+      );
+
+      if (!poolWallet) {
+        throw new AppError(
+          "Solana pool still empty after waiting for a concurrent replenishment.",
+          503,
+        );
+      }
+      return poolWallet;
+    }
+
+    try {
+      logger.warn("Solana pool empty! Triggering auto-replenish");
+
+      const response = await fetch(
+        `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+          },
+          body: JSON.stringify({ batchSize: 5000 }),
+        },
+      );
+
+      if (!response.ok) {
+        throw new AppError(
+          "Failed to communicate with Vault during pool exhaustion event.",
+          response.status,
+        );
+      }
+
+      const { addresses } = (await response.json()) as {
+        addresses: { address: string; derivationIndex: number }[];
+      };
+
+      if (!addresses || addresses.length === 0) {
+        throw new AppError(
+          "Vault returned no addresses to replenish pool.",
+          502,
+        );
+      }
+
+      await SolanaPool.insertMany(
+        addresses.map((a) => ({
+          address: a.address,
+          derivationIndex: a.derivationIndex,
+          isAllocated: false,
+        })),
+        { ordered: false }, // one duplicate-index failure shouldn't block the rest of the batch
+      );
+
+      logger.info(
+        { count: addresses.length },
+        "Solana pool replenished from Vault",
+      );
+
+      const poolWallet = await SolanaPool.findOneAndUpdate(
+        { isAllocated: false },
+        {
+          $set: {
+            isAllocated: true,
+            assignedToUser: userId,
+            allocatedAt: new Date(),
+          },
+        },
+        { returnDocument: "after", sort: { derivationIndex: 1 } },
+      );
+
+      if (!poolWallet) {
+        throw new AppError(
+          "Solana pool allocation failed even after successful vault replenishment.",
+          404,
+        );
+      }
+
+      return poolWallet;
+    } finally {
+      await redisClient.del(lockKey);
+    }
+  }
+}
+</file>
+
+<file path="types/index.ts">
+import { Types } from "mongoose";
+
+/**
+ * Core supported blockchain networks in Phase 1
+ */
+export const BLOCKCHAIN_VALUES = ["ETHEREUM", "BSC", "TRON", "BITCOIN", "SOLANA", "TON"] as const;
+
+export type Blockchain = (typeof BLOCKCHAIN_VALUES)[number];
+
+export const EVM_CHAINS: readonly Blockchain[] = ["ETHEREUM", "BSC"];
+/**
+ * Standard asset types handled by the platform ledger
+ */
+export type AssetType = "NATIVE" | "TOKEN";
+
+/**
+ * Valid states of an incoming transaction inside our ledger
+ *
+ * 'detected': Scanner found it, saved it to DB, and enqueued webhook notification.
+ * 'Met required confirmation depth (safe to credit user/start sweep)
+ * 'seeding_gas': For tokens (USDT). Central vault has sent gas fuel to user address, waiting for block confirmation.
+ * 'completed': Funds have been swept out of user address into central storage.
+ * 'failed': Transaction processing encountered a permanent failure.
+ */
+export type TransactionStatus =
+  | "detected"
+  | "confirmed"
+  | "seeding_gas"
+  | "completed"
+  | "failed";
+
+/**
+ * Uniform payload definition passed into the BullMQ Webhook Queue
+ */
+export interface IWebhookPayload {
+  eventId: string;
+  userId: string;
+  blockchain: Blockchain;
+  address: string;
+  txHash: string;
+  logIndex: number;
+  amount: string;
+  asset: string;
+  blockNumber?: number;
+  status: TransactionStatus;
+}
+/**
+ * Sweep Payload
+ */
+export interface ISweepPayload {
+  wallet: {
+    _id: Types.ObjectId | string;
+    blockchain: Blockchain;
+  };
+  blockchain: Blockchain;
+  asset: string;
+  amount?: number;
+}
+
+/**
+ * Interface blueprint that every blockchain scanning module MUST implement
+ */
+export interface IBlockchainScanner {
+  blockchain: Blockchain;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  status(): "running" | "stopped" | "error";
+}
+
+/**
+ * Structural definition for asset configurations loaded out of database
+ */
+export interface IAssetConfig {
+  symbol: string;
+  blockchain: Blockchain;
+  type: AssetType;
+  contractAddress: string | null; // Null for native network assets (ETH, BNB, TRX, etc.)
+  decimals: number;
+  minSweepThreshold: string; // Prevents dusty addresses from draining gas vault values
+  estimatedGasLimit: number;
+}
+</file>
+
+<file path="utils/AppError.ts">
+export class AppError extends Error {
+  public readonly statusCode: number;
+  public readonly isOperational: boolean;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    
+    this.statusCode = statusCode;
+    this.isOperational = true; // Marks that this was a handled application logic failure
+
+    // Capture the clean stack trace, omitting this constructor from the readout
+    Error.captureStackTrace(this, this.constructor);
+  }
+}
+</file>
+
+<file path="validators/walletValidators.ts">
+import { z } from "zod";
+import { BLOCKCHAIN_VALUES, TransactionStatus } from "../types/index.js";
+
+export const depositAddressSchema = z.object({
+  userId: z
+    .string()
+    .trim()
+    .min(1, "userId cannot be empty")
+    .max(128, "userId is too long")
+    .regex(/^[a-zA-Z0-9_-]+$/, "userId contains invalid characters"),
+  blockchain: z.enum(BLOCKCHAIN_VALUES),
+});
+
+export const userIdParamSchema = z.object({
+  userId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_-]+$/),
+});
+
+export const txHashParamSchema = z.object({
+  txHash: z.string().trim().min(1).max(128),
+});
+
+export const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  blockchain: z.enum(BLOCKCHAIN_VALUES).optional(),
+  status: z
+    .enum(["detected", "confirmed", "seeding_gas", "completed", "failed"])
+    .optional(),
+});
+</file>
+
+<file path="server.ts">
+import express, { Request, Response } from "express";
+import dotenv from "dotenv";
+import { connectDatabase } from "./config/database.js";
+import { connectRedis } from "./config/redis.js";
+import { walletRouter } from "./routes/walletRoutes.js";
+import { transactionRouter } from "./routes/transactionRoutes.js";
+import { Wallet } from "./models/Wallet.js";
+import { WalletService } from "./services/walletService.js";
+import { redisClient } from "./config/redis.js";
+import { ConfirmationTracker } from "./services/confirmationTracker.js";
+import { logger } from "./config/logger.js";
+import { EvmScanner } from "./services/scanners/evmScanner.js";
+import { SolanaScanner } from "./services/scanners/solanaScanner.js";
+import { TonScanner } from "./services/scanners/tonScanner.js";
+import { BtcScanner } from "./services/scanners/btcScanner.js";
+import { TronScanner } from "./services/scanners/tronScanner.js";
+import { IBlockchainScanner } from "./types/index.js";
+import "./services/queue/webhookWorker.js";
+import { globalErrorHandler } from "./middlewares/errorHandler.js";
+import { SweepScheduler } from "./services/sweepScheduler.js";
+import { scannerStatus, metricsRegistry} from "./config/metrics.js";
+dotenv.config();
+
+const confirmationTracker = new ConfirmationTracker();
+const PORT: number = Number(process.env.PORT) || 5000;
+const app = express();
+// TRUST_PROXY: deliberately not set by default. The correct value depends
+// entirely on the exchange's actual deployment topology (whether this
+// service sits behind a load balancer/reverse proxy, and which one) -
+// something outside this repo's control, so it isn't guessed here.
+//
+// Set TRUST_PROXY in .env once that topology is known:
+//   - Behind exactly one proxy you control (nginx, a single ALB): "1"
+//   - Behind a known, fixed proxy IP/CIDR range: the IP or CIDR itself
+//   - Not behind any proxy (direct connections): leave unset entirely
+//
+// Do NOT set this speculatively - an incorrect value is a security
+// regression in either direction: too permissive makes X-Forwarded-For
+// spoofable (defeats the IP whitelist in auth.ts), too strict rejects
+// legitimate traffic. See security.md's "IP whitelisting" row.
+if (process.env.TRUST_PROXY) {
+  app.set("trust proxy", process.env.TRUST_PROXY);
+}
+
+// Registry to keep track of running scanners
+let scanners: IBlockchainScanner[] = [];
+
+app.use(express.json());
+
+// Routes
+app.use("/api/v1/wallets", walletRouter);
+app.use("/api/v1/transactions", transactionRouter);
+
+// Upgraded Health Check
+app.get("/health", (req: Request, res: Response) => {
+  const scannerStatuses = scanners.map((s) => ({
+    blockchain: s.blockchain,
+    status: s.status(),
+  }));
+  for (const s of scanners) {
+    const statusValue =
+      s.status() === "running" ? 1 : s.status() === "error" ? -1 : 0;
+    scannerStatus.set({ blockchain: s.blockchain }, statusValue);
+  }
+  const isHealthy = scannerStatuses.every((s) => s.status === "running");
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? "success" : "degraded",
+    scanners: scannerStatuses,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Metrics
+app.get("/metrics", async (req, res) => {
+  res.set("Content-Type", metricsRegistry.contentType);
+  res.end(await metricsRegistry.metrics());
+});
+
+// Errorhandler
+app.use(globalErrorHandler);
+
+const seedRedisAddressCache = async (): Promise<void> => {
+  const wallets = await Wallet.find({}, { address: 1, blockchain: 1 });
+
+  if (wallets.length === 0) {
+    logger.info("No existing wallets to seed into Redis");
+    return;
+  }
+
+  const byChain = new Map<string, string[]>();
+  for (const wallet of wallets) {
+    const formatted = WalletService.formatScannerAddress(
+      wallet.address,
+      wallet.blockchain,
+    );
+    const list = byChain.get(wallet.blockchain) ?? [];
+    list.push(formatted);
+    byChain.set(wallet.blockchain, list);
+  }
+
+  for (const [blockchain, addresses] of byChain) {
+    const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
+    // sAdd accepts an array - one round trip per chain instead of one per address
+    await redisClient.sAdd(cacheKey, addresses);
+    logger.info(
+      { blockchain, count: addresses.length },
+      "Seeded Redis address cache for chain",
+    );
+  }
+
+  logger.info(
+    { totalWallets: wallets.length, chains: byChain.size },
+    "Redis address cache seeding complete",
+  );
+};
+
+const startServer = async (): Promise<void> => {
+  try {
+    // Initialize Infrastructure
+    await connectDatabase();
+    await connectRedis();
+    logger.info("Data layers initialized successfully");
+
+    // Seed cache before starting scanners
+    await seedRedisAddressCache();
+
+    // Initialize confirmationtraker
+    confirmationTracker.start();
+    if (process.env.ENABLE_SWEEPERS === "true") {
+      new SweepScheduler().start();
+      logger.info(
+        {
+          enabled: process.env.ENABLE_SWEEPERS,
+          mode: process.env.SWEEPER_MODE,
+        },
+        "Sweeper configuration",
+      );
+    } else {
+      logger.warn(
+        "ENABLE_SWEEPERS is not true - no sweeps will run, including catch-up for already-confirmed deposits",
+      );
+    }
+
+    // Initialize Scanners
+    if (process.env.ENABLE_SCANNERS === "true") {
+      scanners = [];
+
+      if (process.env.ETH_RPC_URL) {
+        scanners.push(new EvmScanner(process.env.ETH_RPC_URL, "ETHEREUM"));
+      }
+      if (process.env.BSC_RPC_URL) {
+        scanners.push(new EvmScanner(process.env.BSC_RPC_URL, "BSC"));
+      }
+      if (process.env.SOLANA_RPC_URL) {
+        scanners.push(new SolanaScanner(process.env.SOLANA_RPC_URL));
+      }
+      if (process.env.TON_RPC_URL) {
+        scanners.push(new TonScanner(process.env.TON_RPC_URL));
+      }
+      if (process.env.BTC_RPC_URL) {
+        scanners.push(new BtcScanner(process.env.BTC_RPC_URL));
+      }
+      if (process.env.TRON_RPC_URL) {
+        scanners.push(new TronScanner(process.env.TRON_RPC_URL));
+      }
+
+      logger.info(
+        { enabledChains: scanners.map((s) => s.blockchain) },
+        "Scanners configured",
+      );
+      for (const scanner of scanners) {
+        scanner
+          .start()
+          .catch((err) =>
+            logger.error(
+              { err, blockchain: scanner.blockchain },
+              "Scanner crashed",
+            ),
+          );
+      }
+      logger.info(
+        { scannerCount: scanners.length },
+        "All blockchain background scanners initiated",
+      );
+    } else {
+      logger.warn("ENABLE_SCANNERS is not true - no scans will run");
+    }
+
+    // Start HTTP Server
+    app.listen(PORT, () => {
+      logger.info(
+        { port: PORT, env: process.env.NODE_ENV },
+        "Wallet server running",
+      );
+    });
+  } catch (error) {
+    logger.fatal({ err: error }, "Bootstrap failure during startup sequence");
+    process.exit(1);
+  }
+};
+
+startServer();
+</file>
+
+</files>

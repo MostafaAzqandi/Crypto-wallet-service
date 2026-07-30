@@ -2,11 +2,19 @@ import { SweeperEngine } from "./sweeperEngine.js";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { ISweepPayload } from "../types/index.js";
 import { logger } from "../config/logger.js";
+import { sweepAttemptsTotal } from "../config/metrics.js";
 
 export class SweepDispatcher {
   public static async sweep(params: ISweepPayload): Promise<void> {
     if (process.env.ENABLE_SWEEPERS !== "true") {
-      logger.debug({ blockchain: params.blockchain, asset: params.asset }, "Sweep skipped - ENABLE_SWEEPERS is not true");
+      logger.debug(
+        { blockchain: params.blockchain, asset: params.asset },
+        "Sweep skipped - ENABLE_SWEEPERS is not true",
+      );
+      sweepAttemptsTotal.inc({
+        blockchain: params.blockchain,
+        result: "skipped",
+      });
       return;
     }
 
@@ -21,6 +29,7 @@ export class SweepDispatcher {
             { blockchain, asset, amount, threshold: config.minSweepThreshold },
             "Deposit below minSweepThreshold - skipping event-mode sweep",
           );
+          sweepAttemptsTotal.inc({ blockchain, result: "skipped" });
           return;
         }
       }
@@ -29,32 +38,53 @@ export class SweepDispatcher {
 
       switch (blockchain) {
         case "ETHEREUM":
-          return isNativeAsset
+          isNativeAsset
             ? await SweeperEngine.sweepEthereumDeposit(walletId)
-            : await SweeperEngine.sweepErc20Deposit(walletId, "ETHEREUM", asset);
+            : await SweeperEngine.sweepErc20Deposit(
+                walletId,
+                "ETHEREUM",
+                asset,
+              );
+          break;
         case "BSC":
-          return isNativeAsset
+          isNativeAsset
             ? await SweeperEngine.sweepBscDeposit(walletId)
             : await SweeperEngine.sweepErc20Deposit(walletId, "BSC", asset);
+          break;
         case "TRON":
-          return isNativeAsset
+          isNativeAsset
             ? await SweeperEngine.sweepTronDeposit(walletId)
             : await SweeperEngine.sweepTrc20Deposit(walletId, asset);
+          break;
         case "BITCOIN":
-          return await SweeperEngine.sweepBitcoinDeposit(walletId);
+          await SweeperEngine.sweepBitcoinDeposit(walletId);
+          break;
         case "SOLANA":
-          return await SweeperEngine.sweepSolanaDeposit(walletId);
+          await SweeperEngine.sweepSolanaDeposit(walletId);
+          break;
         case "TON":
-          return await SweeperEngine.sweepTonDeposit(walletId);
+          await SweeperEngine.sweepTonDeposit(walletId);
+          break;
       }
+
+      sweepAttemptsTotal.inc({ blockchain, result: "success" });
     } catch (err) {
-      logger.error({ err, blockchain, asset, walletId }, "Sweep attempt failed");
+      logger.error(
+        { err, blockchain, asset, walletId },
+        "Sweep attempt failed",
+      );
+      sweepAttemptsTotal.inc({ blockchain, result: "failure" });
     }
   }
 
   private static isNativeSymbol(blockchain: string, symbol: string): boolean {
     const nativeSymbols: Record<string, string> = {
-      ETHEREUM: "ETH", BSC: "BNB", TRON: "TRX", BITCOIN: "BTC", SOLANA: "SOL", TON: "TON",
+      ETHEREUM: "ETH",
+      BSC: "BNB",
+      TRON: "TRX",
+      BITCOIN: "BTC",
+      SOLANA: "SOL",
+      TON: "TON",
     };
     return nativeSymbols[blockchain] === symbol;
   }

@@ -4,6 +4,8 @@ import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
 import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
+import { scannerStatus } from "../../config/metrics.js";
+import { AlertService } from "../alertService.js";
 
 export class SolanaScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "SOLANA";
@@ -28,17 +30,20 @@ export class SolanaScanner implements IBlockchainScanner {
     try {
       await this.syncSupportedTokens();
       logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      scannerStatus.set({ blockchain: this.blockchain }, 1);
       this.loop();
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
       this.hasError = true;
+      scannerStatus.set({ blockchain: this.blockchain }, -1);
       throw err;
     }
   }
 
   public async stop(): Promise<void> {
     this.isRunning = false;
+    scannerStatus.set({ blockchain: this.blockchain }, 0);
   }
 
   public status(): "running" | "stopped" | "error" {
@@ -74,7 +79,12 @@ export class SolanaScanner implements IBlockchainScanner {
           await this.processAccountSignatures(address);
         }
 
+        if (this.hasError) {
+          AlertService.resolve(`scanner_error_${this.blockchain}`);
+        }
+
         this.hasError = false;
+        scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
         logger.error(
@@ -82,6 +92,16 @@ export class SolanaScanner implements IBlockchainScanner {
           "Scanner error processing block",
         );
         this.hasError = true;
+        scannerStatus.set({ blockchain: this.blockchain }, -1);
+
+        await AlertService.fire(
+          `scanner_error_${this.blockchain}`,
+          `${this.blockchain} scanner is erroring`,
+          {
+            blockchain: this.blockchain,
+            err: err instanceof Error ? err.message : String(err),
+          },
+        );
         await new Promise((r) => setTimeout(r, 10000));
       }
     }

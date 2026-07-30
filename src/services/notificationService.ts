@@ -2,6 +2,8 @@ import { queueDepositWebhook } from "./queue/webhookQueue.js";
 import { randomUUID } from "crypto";
 import { logger } from "../config/logger.js";
 import { ITransactionDocument } from "../models/Transaction.js";
+import { webhookDeliveryTotal } from "../config/metrics.js";
+import { AlertService } from "./alertService.js";
 
 export class NotificationService {
   public static async notifyStatusChange(tx: ITransactionDocument): Promise<void> {
@@ -21,11 +23,14 @@ export class NotificationService {
 
       tx.notifiedAt = new Date();
       await tx.save();
+
+      webhookDeliveryTotal.inc({ status: tx.status, result: "success" });
     } catch (err) {
       logger.error(
         { err, txHash: tx.txHash, status: tx.status },
         "Webhook enqueue failed - notification may be missing",
       );
+      webhookDeliveryTotal.inc({ status: tx.status, result: "failure" });
       // Left with notifiedAt: null - see NotificationService.retryMissedNotifications
     }
   }
@@ -45,9 +50,21 @@ export class NotificationService {
       notifiedAt: null,
     });
 
-    if (missed.length === 0) return;
+    if (missed.length === 0) {
+      AlertService.resolve("notification_backlog");
+      return;
+    }
 
     logger.info({ count: missed.length }, "Retrying missed webhook notifications");
+
+    const backlogThreshold = Number(process.env.NOTIFICATION_BACKLOG_ALERT_THRESHOLD) || 20;
+    if (missed.length > backlogThreshold) {
+      await AlertService.fire(
+        "notification_backlog",
+        `${missed.length} status changes awaiting webhook delivery - exchange webhook endpoint may be down`,
+        { count: missed.length, threshold: backlogThreshold },
+      );
+    }
 
     for (const tx of missed) {
       await this.notifyStatusChange(tx);

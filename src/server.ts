@@ -18,6 +18,7 @@ import { IBlockchainScanner } from "./types/index.js";
 import "./services/queue/webhookWorker.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
 import { SweepScheduler } from "./services/sweepScheduler.js";
+import { metricsRegistry } from "./config/metrics.js";
 dotenv.config();
 
 const confirmationTracker = new ConfirmationTracker();
@@ -56,7 +57,6 @@ app.get("/health", (req: Request, res: Response) => {
     blockchain: s.blockchain,
     status: s.status(),
   }));
-
   const isHealthy = scannerStatuses.every((s) => s.status === "running");
 
   res.status(isHealthy ? 200 : 503).json({
@@ -64,6 +64,12 @@ app.get("/health", (req: Request, res: Response) => {
     scanners: scannerStatuses,
     timestamp: new Date().toISOString(),
   });
+});
+
+// Metrics
+app.get("/metrics", async (req, res) => {
+  res.set("Content-Type", metricsRegistry.contentType);
+  res.end(await metricsRegistry.metrics());
 });
 
 // Errorhandler

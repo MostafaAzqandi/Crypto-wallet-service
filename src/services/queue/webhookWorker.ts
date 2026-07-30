@@ -3,6 +3,7 @@ import { IWebhookPayload } from "../../types/index.js";
 import crypto from "crypto";
 import { AppError } from "../../utils/AppError.js";
 import { logger } from "../../config/logger.js";
+import { webhookDeliveryTotal } from "../../config/metrics.js";
 
 const bullMqWorkerConnectionOptions = {
   host: process.env.REDIS_HOST || "127.0.0.1",
@@ -46,9 +47,12 @@ const webhookWorker = new Worker<IWebhookPayload>(
 
       if (!response.ok) {
         throw new AppError(
-          `Target returned non-2xx status code`, response.status
+          `Target returned non-2xx status code`,
+          response.status,
         );
       }
+
+      webhookDeliveryTotal.inc({ status: data.status, result: "success" });
 
       logger.info(
         { eventId: data.eventId, jobId: job.id, attempt: job.attemptsMade + 1 },
@@ -56,6 +60,9 @@ const webhookWorker = new Worker<IWebhookPayload>(
       );
     } catch (error) {
       clearTimeout(timeoutId);
+
+      webhookDeliveryTotal.inc({ status: data.status, result: "failure" });
+
       throw error;
     }
   },

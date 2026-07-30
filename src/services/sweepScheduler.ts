@@ -8,6 +8,12 @@ import {
   ISweepPayload,
 } from "../types/index.js";
 import { logger } from "../config/logger.js";
+import {
+  confirmedNotSweptGauge,
+  seedingGasStuckGauge,
+} from "../config/metrics.js";
+
+import { AlertService } from "./alertService.js";
 
 function isBlockchain(value: string): value is Blockchain {
   return (BLOCKCHAIN_VALUES as readonly string[]).includes(value);
@@ -51,7 +57,8 @@ export class SweepScheduler {
   }
 
   private async runSweepPass(): Promise<void> {
-    const stuckThresholdMs = Number(process.env.SEEDING_GAS_STUCK_THRESHOLD_MS) || 15 * 60 * 1000; // 15 min
+    const stuckThresholdMs =
+      Number(process.env.SEEDING_GAS_STUCK_THRESHOLD_MS) || 15 * 60 * 1000; // 15 min
     const stuckCutoff = new Date(Date.now() - stuckThresholdMs);
 
     // "confirmed" is the normal, ready-to-sweep state. A "seeding_gas"
@@ -65,11 +72,46 @@ export class SweepScheduler {
       ],
     });
 
+    // Set every pass, even when there's nothing else to do below - a gauge
+    // left unset after the count drops to zero would otherwise keep
+    // reporting its last (stale, nonzero) value.
+    const stuckCount = eligibleTxs.filter(
+      (tx) => tx.status === "seeding_gas",
+    ).length;
+    confirmedNotSweptGauge.set(eligibleTxs.length - stuckCount);
+    seedingGasStuckGauge.set(stuckCount);
+
     if (eligibleTxs.length === 0) return;
 
-    const stuckCount = eligibleTxs.filter((tx) => tx.status === "seeding_gas").length;
     if (stuckCount > 0) {
-      logger.warn({ stuckCount }, "Found deposits stuck in seeding_gas past threshold - attempting retry");
+      logger.warn(
+        { stuckCount },
+        "Found deposits stuck in seeding_gas past threshold - attempting retry",
+      );
+      await AlertService.fire(
+        "seeding_gas_stuck",
+        `${stuckCount} deposit(s) stuck in seeding_gas past threshold`,
+        { stuckCount },
+      );
+    } else {
+      AlertService.resolve("seeding_gas_stuck");
+    }
+
+    const confirmedBacklog = eligibleTxs.filter(
+      (tx) => tx.status === "confirmed",
+    ).length;
+    confirmedNotSweptGauge.set(confirmedBacklog);
+
+    const backlogThreshold =
+      Number(process.env.SWEEP_BACKLOG_ALERT_THRESHOLD) || 50;
+    if (confirmedBacklog > backlogThreshold) {
+      await AlertService.fire(
+        "sweep_backlog",
+        `${confirmedBacklog} confirmed deposits awaiting sweep - possible sweeper failure or ENABLE_SWEEPERS disabled`,
+        { confirmedBacklog, threshold: backlogThreshold },
+      );
+    } else {
+      AlertService.resolve("sweep_backlog");
     }
 
     // Group by wallet+asset, respecting each asset's minSweepThreshold
