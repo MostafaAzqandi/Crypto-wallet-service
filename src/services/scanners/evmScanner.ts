@@ -129,9 +129,12 @@ export class EvmScanner implements IBlockchainScanner {
         await CursorStore.save(this.blockchain, this.currentBlock);
 
         if (this.hasError) {
+          logger.info(
+            { blockchain: this.blockchain, blockNumber: this.currentBlock },
+            "Scanner recovered - back to healthy",
+          );
           AlertService.resolve(`scanner_error_${this.blockchain}`);
         }
-
         this.hasError = false;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {

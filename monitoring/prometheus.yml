@@ -1,30 +1,19 @@
 global:
   scrape_interval: 15s
-  evaluation_interval: 15s   # how often rule_files are evaluated
 
 rule_files:
-  - "wallet-service-rules.yml"
+  - "alerts.yml"
 
-# Uncomment once Alertmanager is actually running - otherwise firing alerts
-# just sit in the Prometheus UI (http://localhost:9090/alerts) with nowhere
-# to be routed.
-# alerting:
-#   alertmanagers:
-#     - static_configs:
-#         - targets: ["alertmanager:9093"]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
 
 scrape_configs:
-  - job_name: prometheus
-    static_configs:
-      - targets: ["localhost:9090"]
-
   - job_name: wallet-service
-    metrics_path: /metrics
     static_configs:
-      # host.docker.internal works out of the box on Docker Desktop
-      # (Mac/Windows). On native Linux Docker, either:
-      #   1. run the Prometheus container with:
-      #        --add-host=host.docker.internal:host-gateway
-      #   2. or put both containers on the same docker-compose network and
-      #      target the service name instead, e.g. "wallet-service:5000"
-      - targets: ["host.docker.internal:5000"]  # adjust if PORT differs
+      - targets: ["host.docker.internal:5000"]
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics_token

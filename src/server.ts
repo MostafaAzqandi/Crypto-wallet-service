@@ -19,6 +19,7 @@ import "./services/queue/webhookWorker.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
 import { SweepScheduler } from "./services/sweepScheduler.js";
 import { metricsRegistry } from "./config/metrics.js";
+import { validateMetricsAccess } from "./middlewares/validateMetricsAccess.js";
 dotenv.config();
 
 const confirmationTracker = new ConfirmationTracker();
@@ -67,7 +68,7 @@ app.get("/health", (req: Request, res: Response) => {
 });
 
 // Metrics
-app.get("/metrics", async (req, res) => {
+app.get("/metrics", validateMetricsAccess, async (req, res) => {
   res.set("Content-Type", metricsRegistry.contentType);
   res.end(await metricsRegistry.metrics());
 });
@@ -182,6 +183,16 @@ const startServer = async (): Promise<void> => {
       logger.warn("ENABLE_SCANNERS is not true - no scans will run");
     }
 
+    logger.info(
+      {
+        metricsEndpoint: "/metrics",
+        alertingConfigured: Boolean(process.env.ALERT_WEBHOOK_URL),
+        alertCooldownMs:
+          Number(process.env.ALERT_COOLDOWN_MS) || 15 * 60 * 1000,
+      },
+      "Monitoring active",
+    );
+    
     // Start HTTP Server
     app.listen(PORT, () => {
       logger.info(

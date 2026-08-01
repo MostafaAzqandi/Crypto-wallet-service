@@ -139,6 +139,10 @@ export class TronScanner implements IBlockchainScanner {
         await CursorStore.save(this.blockchain, this.currentBlock);
 
         if (this.hasError) {
+          logger.info(
+            { blockchain: this.blockchain, blockNumber: this.currentBlock },
+            "Scanner recovered - back to healthy",
+          );
           AlertService.resolve(`scanner_error_${this.blockchain}`);
         }
 

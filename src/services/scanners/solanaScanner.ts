@@ -80,9 +80,13 @@ export class SolanaScanner implements IBlockchainScanner {
         }
 
         if (this.hasError) {
+          logger.info(
+            { blockchain: this.blockchain },
+            "Scanner recovered - back to healthy",
+          );
           AlertService.resolve(`scanner_error_${this.blockchain}`);
         }
-
+        
         this.hasError = false;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));

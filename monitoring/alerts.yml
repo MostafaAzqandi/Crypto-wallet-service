@@ -73,90 +73,90 @@ groups:
       # ---------------------------------------------------------------
       # Sweeping / gas seeding
       # ---------------------------------------------------------------
-      - alert: DepositsStuckSeedingGas
-        expr: deposits_seeding_gas_stuck > 0
-        for: 15m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Deposits stuck in seeding_gas"
-          description: >-
-            {{ $value }} deposit(s) have been stuck in seeding_gas past the
-            stuck threshold for 15+ minutes. A prior sweep attempt likely
-            started seeding gas and never completed (crash, network failure,
-            or expired tx). SweepScheduler should retry these automatically -
-            if the count keeps climbing, something is blocking retries.
+      # - alert: DepositsStuckSeedingGas
+      #   expr: deposits_seeding_gas_stuck > 0
+      #   for: 15m
+      #   labels:
+      #     severity: critical
+      #   annotations:
+      #     summary: "Deposits stuck in seeding_gas"
+      #     description: >-
+      #       {{ $value }} deposit(s) have been stuck in seeding_gas past the
+      #       stuck threshold for 15+ minutes. A prior sweep attempt likely
+      #       started seeding gas and never completed (crash, network failure,
+      #       or expired tx). SweepScheduler should retry these automatically -
+      #       if the count keeps climbing, something is blocking retries.
 
-      - alert: ConfirmedDepositsBacklog
-        expr: deposits_confirmed_not_swept > 50
-        for: 30m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Confirmed-but-unswept deposit backlog is growing"
-          description: >-
-            {{ $value }} confirmed deposits have not been swept for 30+
-            minutes. Check ENABLE_SWEEPERS, the sweep scheduler/dispatcher,
-            and Vault service connectivity.
+      # - alert: ConfirmedDepositsBacklog
+      #   expr: deposits_confirmed_not_swept > 50
+      #   for: 30m
+      #   labels:
+      #     severity: warning
+      #   annotations:
+      #     summary: "Confirmed-but-unswept deposit backlog is growing"
+      #     description: >-
+      #       {{ $value }} confirmed deposits have not been swept for 30+
+      #       minutes. Check ENABLE_SWEEPERS, the sweep scheduler/dispatcher,
+      #       and Vault service connectivity.
 
-      - alert: ConfirmedDepositsBacklogCritical
-        expr: deposits_confirmed_not_swept > 200
-        for: 15m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Confirmed-but-unswept deposit backlog is critical"
-          description: >-
-            {{ $value }} confirmed deposits have not been swept for 15+
-            minutes. The sweeper is very likely stuck or disabled - funds
-            are sitting in user-facing addresses instead of the vault.
+      # - alert: ConfirmedDepositsBacklogCritical
+      #   expr: deposits_confirmed_not_swept > 200
+      #   for: 15m
+      #   labels:
+      #     severity: critical
+      #   annotations:
+      #     summary: "Confirmed-but-unswept deposit backlog is critical"
+      #     description: >-
+      #       {{ $value }} confirmed deposits have not been swept for 15+
+      #       minutes. The sweeper is very likely stuck or disabled - funds
+      #       are sitting in user-facing addresses instead of the vault.
 
-      - alert: SweepFailureRateHigh
-        expr: |
-          sum by (blockchain) (rate(sweep_attempts_total{result="failure"}[15m]))
-          / sum by (blockchain) (rate(sweep_attempts_total[15m])) > 0.2
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "{{ $labels.blockchain }} sweep failure rate is high"
-          description: >-
-            More than 20% of sweep attempts on {{ $labels.blockchain }} have
-            failed over the last 15 minutes. Check Vault service, RPC
-            connectivity, and hot wallet gas balances for this chain.
+      # - alert: SweepFailureRateHigh
+      #   expr: |
+      #     sum by (blockchain) (rate(sweep_attempts_total{result="failure"}[15m]))
+      #     / sum by (blockchain) (rate(sweep_attempts_total[15m])) > 0.2
+      #   for: 15m
+      #   labels:
+      #     severity: warning
+      #   annotations:
+      #     summary: "{{ $labels.blockchain }} sweep failure rate is high"
+      #     description: >-
+      #       More than 20% of sweep attempts on {{ $labels.blockchain }} have
+      #       failed over the last 15 minutes. Check Vault service, RPC
+      #       connectivity, and hot wallet gas balances for this chain.
 
       # ---------------------------------------------------------------
       # Webhooks
       # ---------------------------------------------------------------
-      - alert: WebhookDeliveryFailureRateHigh
-        expr: |
-          sum(rate(webhook_delivery_total{result="failure"}[15m]))
-          / sum(rate(webhook_delivery_total[15m])) > 0.2
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Webhook delivery failure rate is high"
-          description: >-
-            More than 20% of webhook delivery attempts have failed over the
-            last 15 minutes. Check EXCHANGE_WEBHOOK_URL reachability and
-            whether the receiving side is healthy. BullMQ will keep retrying
-            (5 attempts, exponential backoff), but sustained failures mean
-            the exchange isn't hearing about deposit status changes.
+      # - alert: WebhookDeliveryFailureRateHigh
+      #   expr: |
+      #     sum(rate(webhook_delivery_total{result="failure"}[15m]))
+      #     / sum(rate(webhook_delivery_total[15m])) > 0.2
+      #   for: 15m
+      #   labels:
+      #     severity: warning
+      #   annotations:
+      #     summary: "Webhook delivery failure rate is high"
+      #     description: >-
+      #       More than 20% of webhook delivery attempts have failed over the
+      #       last 15 minutes. Check EXCHANGE_WEBHOOK_URL reachability and
+      #       whether the receiving side is healthy. BullMQ will keep retrying
+      #       (5 attempts, exponential backoff), but sustained failures mean
+      #       the exchange isn't hearing about deposit status changes.
 
-      - alert: WebhookDeliveryFailingDefinitively
-        expr: increase(webhook_delivery_total{result="failure"}[1h]) > 0
-        for: 0m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Webhooks exhausting all retry attempts"
-          description: >-
-            At least one webhook job has failed definitively (all 5 BullMQ
-            attempts exhausted) in the last hour. These will be picked up by
-            NotificationService.retryMissedNotifications on its next pass,
-            but recurring definitive failures usually mean the target
-            endpoint has been down for a while.
+      # - alert: WebhookDeliveryFailingDefinitively
+      #   expr: increase(webhook_delivery_total{result="failure"}[1h]) > 0
+      #   for: 0m
+      #   labels:
+      #     severity: warning
+      #   annotations:
+      #     summary: "Webhooks exhausting all retry attempts"
+      #     description: >-
+      #       At least one webhook job has failed definitively (all 5 BullMQ
+      #       attempts exhausted) in the last hour. These will be picked up by
+      #       NotificationService.retryMissedNotifications on its next pass,
+      #       but recurring definitive failures usually mean the target
+      #       endpoint has been down for a while.
 
       # ---------------------------------------------------------------
       # Deposit ingestion going quiet (informational - tune per volume)

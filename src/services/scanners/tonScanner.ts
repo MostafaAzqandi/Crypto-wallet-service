@@ -81,6 +81,10 @@ export class TonScanner implements IBlockchainScanner {
         }
 
         if (this.hasError) {
+          logger.info(
+            { blockchain: this.blockchain },
+            "Scanner recovered - back to healthy",
+          );
           AlertService.resolve(`scanner_error_${this.blockchain}`);
         }
 
