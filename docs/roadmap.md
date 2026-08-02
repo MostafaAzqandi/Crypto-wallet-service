@@ -49,9 +49,9 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 
 ## Phase 5 — Quality gates
 
-27. Unit tests for `AddressService` (highest-value test surface — HD-derivation bugs are cheap to test and expensive to get wrong in production).
+27. ~~Unit tests for `AddressService`~~ - done (core coverage). Vitest, covering `generateEVMAddress`/`generateBitcoinAddress`/`generateTronAddress`: determinism (same xpub+index always produces the same address), distinctness across indices, and correct output format per chain. Test xpubs are throwaway, freshly-generated via `scripts/generate-test-keys-{eth,btc,tron}.mjs` (the same `HDNodeWallet.fromSeed()`-safe pattern established earlier this session, avoiding the default-path-compounding bug) - safe to hardcode directly in the test file, since an xpub can derive addresses but never sign or expose private keys. One test still `it.skip`'d with a TODO: `generateBitcoinAddress`'s zpub/ypub-prefix normalization isn't covered yet, needs a real zpub-encoded equivalent of the same key material to test against.
 28. Integration tests for webhook idempotency and the deposit-detection → notification pipeline.
-29. Stand up CI (lint, typecheck, test, secret scan) gating merges.
+29. Stand up CI - **partially done**. `.github/workflows/ci.yml` runs `npx tsc --noEmit` and `npm test` (Vitest) on push/PR via `npm ci` for a clean install. Deliberately minimal for a first pass - no lint step yet (no ESLint config exists in this repo), no secret-scanning yet (a real, separate follow-up, distinct from anything covered by the test suite). Branch-protection gating (requiring CI to pass before merge) is a GitHub repo setting, not controlled by the workflow file itself - not yet configured.
 30. Finalize `api.md` and `deployment.md` as the "complete API documentation and deployment instructions" deliverable required by the spec, keeping them in sync with each phase above as it lands.
 
 ---

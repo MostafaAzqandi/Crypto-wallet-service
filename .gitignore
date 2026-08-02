@@ -142,7 +142,9 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
 
-test/
+test/solana-keys.txt
+test/vault-mock.js
+test/webhook-receiver.js
 dist/
 monitoring/metrics_token
 monitoring/alertmanager.yml
