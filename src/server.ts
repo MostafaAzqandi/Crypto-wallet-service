@@ -1,5 +1,6 @@
 import express, { Request, Response } from "express";
 import dotenv from "dotenv";
+import mongoose from "mongoose";
 import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
@@ -15,7 +16,7 @@ import { TonScanner } from "./services/scanners/tonScanner.js";
 import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
-import "./services/queue/webhookWorker.js";
+import webhookWorker from "./services/queue/webhookWorker.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
 import { SweepScheduler } from "./services/sweepScheduler.js";
 import { metricsRegistry } from "./config/metrics.js";
@@ -23,8 +24,10 @@ import { validateMetricsAccess } from "./middlewares/validateMetricsAccess.js";
 dotenv.config();
 
 const confirmationTracker = new ConfirmationTracker();
+let sweepScheduler: SweepScheduler | null = null;
 const PORT: number = Number(process.env.PORT) || 5000;
 const app = express();
+
 // TRUST_PROXY: deliberately not set by default. The correct value depends
 // entirely on the exchange's actual deployment topology (whether this
 // service sits behind a load balancer/reverse proxy, and which one) -
@@ -111,6 +114,60 @@ const seedRedisAddressCache = async (): Promise<void> => {
   );
 };
 
+let httpServer: ReturnType<typeof app.listen> | undefined;
+
+function registerShutdownHandlers(): void {
+  let shuttingDown = false;
+
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return; // ignore a second SIGTERM/SIGINT while already shutting down
+    shuttingDown = true;
+
+    logger.info({ signal }, "Shutdown signal received - starting graceful shutdown");
+
+    const forceExitTimer = setTimeout(() => {
+      logger.error("Graceful shutdown timed out - forcing exit");
+      process.exit(1);
+    }, 15000);
+    forceExitTimer.unref(); // don't let this timer itself keep the process alive
+
+    try {
+      httpServer?.close();
+      logger.info("HTTP server stopped accepting new connections");
+
+      confirmationTracker.stop();
+      sweepScheduler?.stop();
+      for (const scanner of scanners) {
+        await scanner.stop();
+      }
+      logger.info("Scanners, confirmation tracker, and sweep scheduler signaled to stop");
+
+      // Give in-flight loop iterations a moment to notice isRunning flipped
+      // and exit their current cycle cleanly, rather than force-killing mid-iteration.
+      await new Promise((r) => setTimeout(r, 2000));
+
+      await webhookWorker.close();
+      logger.info("Webhook worker closed");
+
+      await mongoose.connection.close();
+      logger.info("MongoDB connection closed");
+
+      await redisClient.quit();
+      logger.info("Redis connection closed");
+
+      clearTimeout(forceExitTimer);
+      logger.info("Graceful shutdown complete");
+      process.exit(0);
+    } catch (err) {
+      logger.error({ err }, "Error during graceful shutdown");
+      process.exit(1);
+    }
+  };
+
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+}
+
 const startServer = async (): Promise<void> => {
   try {
     // Initialize Infrastructure
@@ -124,7 +181,8 @@ const startServer = async (): Promise<void> => {
     // Initialize confirmationtraker
     confirmationTracker.start();
     if (process.env.ENABLE_SWEEPERS === "true") {
-      new SweepScheduler().start();
+      sweepScheduler = new SweepScheduler();
+      sweepScheduler.start();
       logger.info(
         {
           enabled: process.env.ENABLE_SWEEPERS,
@@ -192,14 +250,16 @@ const startServer = async (): Promise<void> => {
       },
       "Monitoring active",
     );
-    
+
     // Start HTTP Server
-    app.listen(PORT, () => {
+    httpServer = app.listen(PORT, () => {
       logger.info(
         { port: PORT, env: process.env.NODE_ENV },
         "Wallet server running",
       );
     });
+
+    registerShutdownHandlers();
   } catch (error) {
     logger.fatal({ err: error }, "Bootstrap failure during startup sequence");
     process.exit(1);

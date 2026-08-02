@@ -83,3 +83,5 @@ webhookWorker.on("failed", (job, err) => {
     "Webhook delivery failed definitively",
   );
 });
+
+export default webhookWorker;
