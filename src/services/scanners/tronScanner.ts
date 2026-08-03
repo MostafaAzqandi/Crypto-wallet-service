@@ -15,6 +15,9 @@ export class TronScanner implements IBlockchainScanner {
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
+  private lastTokenSyncAt = 0;
+  private readonly TOKEN_SYNC_INTERVAL_MS =
+    Number(process.env.TOKEN_CONFIG_SYNC_INTERVAL_MS) || 5 * 60 * 1000; // 5 min default
 
   // Dynamic memory cache for supported tokens
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
@@ -32,6 +35,7 @@ export class TronScanner implements IBlockchainScanner {
     try {
       // Warm up supported tokens for TRON from the database
       await this.syncSupportedTokens();
+      this.lastTokenSyncAt = Date.now();
 
       // Resume from a persisted cursor if one exists; otherwise start at the chain tip
       const savedCursor = await CursorStore.load(this.blockchain);
@@ -104,6 +108,11 @@ export class TronScanner implements IBlockchainScanner {
   private async loop(): Promise<void> {
     while (this.isRunning) {
       try {
+        if (Date.now() - this.lastTokenSyncAt > this.TOKEN_SYNC_INTERVAL_MS) {
+          await this.syncSupportedTokens();
+          this.lastTokenSyncAt = Date.now();
+        }
+        
         const latest = await this.getLatestBlockNumber();
         scannerLagBlocks.set(
           { blockchain: this.blockchain },

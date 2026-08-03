@@ -13,6 +13,9 @@ export class TonScanner implements IBlockchainScanner {
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private pollIntervalMs: number;
+  private lastTokenSyncAt = 0;
+  private readonly TOKEN_SYNC_INTERVAL_MS =
+    Number(process.env.TOKEN_CONFIG_SYNC_INTERVAL_MS) || 5 * 60 * 1000; // 5 min default
 
   // Dynamic memory cache for Jettons mapped by their configuration identifier
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
@@ -30,6 +33,7 @@ export class TonScanner implements IBlockchainScanner {
 
     try {
       await this.syncSupportedTokens();
+      this.lastTokenSyncAt = Date.now();
       logger.info({ blockchain: this.blockchain }, "Scanner starting");
       scannerStatus.set({ blockchain: this.blockchain }, 1);
       this.loop();
@@ -72,6 +76,10 @@ export class TonScanner implements IBlockchainScanner {
   private async loop(): Promise<void> {
     while (this.isRunning) {
       try {
+        if (Date.now() - this.lastTokenSyncAt > this.TOKEN_SYNC_INTERVAL_MS) {
+          await this.syncSupportedTokens();
+          this.lastTokenSyncAt = Date.now();
+        }
         const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
         const trackedAddresses = await redisClient.sMembers(redisKey);
 

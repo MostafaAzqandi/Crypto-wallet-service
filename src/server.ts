@@ -5,6 +5,8 @@ import { connectDatabase } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";
 import { transactionRouter } from "./routes/transactionRoutes.js";
+import { webhookRouter } from "./routes/webhookRoutes.js";
+import { assetConfigRouter } from "./routes/assetConfigRoutes.js";
 import { Wallet } from "./models/Wallet.js";
 import { WalletService } from "./services/walletService.js";
 import { redisClient } from "./config/redis.js";
@@ -54,6 +56,8 @@ app.use(express.json());
 // Routes
 app.use("/api/v1/wallets", walletRouter);
 app.use("/api/v1/transactions", transactionRouter);
+app.use("/api/v1/webhooks", webhookRouter);
+app.use("/api/v1/assets", assetConfigRouter);
 
 // Upgraded Health Check
 app.get("/health", (req: Request, res: Response) => {

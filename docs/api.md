@@ -166,8 +166,64 @@ X-Event-Id: <uuid>
 
 ---
 
+### `POST /api/v1/webhooks/replay/:txHash`
+
+Manually re-triggers a webhook delivery for a known transaction - operational recovery tool for when the exchange missed a notification or its endpoint was down.
+
+**Response `200`**
+```json
+{ "status": "success", "message": "Webhook replay enqueued", "txHash": "0x...", "currentStatus": "confirmed" }
+```
+**Response `404`** if no transaction with that hash exists.
+
+---
+
+### `GET /api/v1/assets`
+
+Lists configured assets, optionally filtered by `blockchain`.
+
+**Query params**
+```
+blockchain: one of the six supported chains (optional)
+```
+
+**Response `200`**
+```json
+{
+  "assets": [
+    { "symbol": "USDT", "blockchain": "ETHEREUM", "type": "TOKEN", "contractAddress": "0x...", "decimals": 6, "minSweepThreshold": "10.0", "estimatedGasLimit": 65000 }
+  ]
+}
+```
+
+---
+
+### `POST /api/v1/assets`
+
+Creates or updates an asset configuration, keyed by `{symbol, blockchain}`. Picked up by running scanners automatically within `TOKEN_CONFIG_SYNC_INTERVAL_MS` (default 5 min) - no restart required.
+
+**Request body**
+```json
+{
+  "symbol": "USDT",
+  "blockchain": "ETHEREUM",
+  "type": "NATIVE" | "TOKEN",
+  "contractAddress": "0x...",
+  "decimals": 6,
+  "minSweepThreshold": "10.0",
+  "estimatedGasLimit": 65000
+}
+```
+`contractAddress` must be `null`/omitted for `NATIVE` assets and set for `TOKEN` assets.
+
+**Response `200`** - the saved config, same shape as one entry in the list above.
+
+No delete endpoint yet - removing an asset a scanner is actively watching mid-operation is a riskier operation than adding one, left as a direct database operation for now.
+
+---
+
 ## Planned (not yet implemented)
 
 Tracked in `roadmap.md`.
 
-- `POST /api/v1/webhooks/replay/:eventId` - manually re-trigger a webhook delivery (operational tool for recovering from an exchange-side outage).
+- Nothing currently tracked as planned-but-unbuilt in this file - see `roadmap.md` for open items beyond the API surface (test coverage, secrets management, scale-out).
