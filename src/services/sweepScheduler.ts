@@ -1,4 +1,5 @@
 import { Wallet } from "../models/Wallet.js";
+import { SolanaPool } from "../models/SolanaPool.js";
 import { Transaction } from "../models/Transaction.js";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { SweepDispatcher } from "./sweepDispatcher.js";
@@ -49,6 +50,7 @@ export class SweepScheduler {
     while (this.isRunning) {
       try {
         await this.runSweepPass();
+        await this.reclaimOrphanedSolanaPoolRows();
       } catch (err) {
         logger.error({ err }, "Sweep pass failed");
       }
@@ -149,6 +151,35 @@ export class SweepScheduler {
         blockchain,
         asset,
       } satisfies ISweepPayload);
+    }
+  }
+
+  private async reclaimOrphanedSolanaPoolRows(): Promise<void> {
+    const allocatedRows = await SolanaPool.find({ isAllocated: true });
+    if (allocatedRows.length === 0) return;
+
+    let reclaimedCount = 0;
+
+    for (const row of allocatedRows) {
+      const matchingWallet = await Wallet.findOne({
+        blockchain: "SOLANA",
+        address: row.address,
+      });
+
+      if (!matchingWallet) {
+        row.isAllocated = false;
+        row.assignedToUser = null;
+        row.allocatedAt = null;
+        await row.save();
+        reclaimedCount++;
+      }
+    }
+
+    if (reclaimedCount > 0) {
+      logger.info(
+        { reclaimedCount },
+        "Reclaimed orphaned SolanaPool rows back into the pool",
+      );
     }
   }
 }
