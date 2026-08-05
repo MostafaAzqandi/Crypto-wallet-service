@@ -21,7 +21,7 @@ import { IBlockchainScanner } from "./types/index.js";
 import webhookWorker from "./services/queue/webhookWorker.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
 import { SweepScheduler } from "./services/sweepScheduler.js";
-import { metricsRegistry } from "./config/metrics.js";
+import { checkMonitoringStack, metricsRegistry } from "./config/metrics.js";
 import { validateMetricsAccess } from "./middlewares/validateMetricsAccess.js";
 dotenv.config();
 
@@ -127,7 +127,10 @@ function registerShutdownHandlers(): void {
     if (shuttingDown) return; // ignore a second SIGTERM/SIGINT while already shutting down
     shuttingDown = true;
 
-    logger.info({ signal }, "Shutdown signal received - starting graceful shutdown");
+    logger.info(
+      { signal },
+      "Shutdown signal received - starting graceful shutdown",
+    );
 
     const forceExitTimer = setTimeout(() => {
       logger.error("Graceful shutdown timed out - forcing exit");
@@ -144,7 +147,9 @@ function registerShutdownHandlers(): void {
       for (const scanner of scanners) {
         await scanner.stop();
       }
-      logger.info("Scanners, confirmation tracker, and sweep scheduler signaled to stop");
+      logger.info(
+        "Scanners, confirmation tracker, and sweep scheduler signaled to stop",
+      );
 
       // Give in-flight loop iterations a moment to notice isRunning flipped
       // and exit their current cycle cleanly, rather than force-killing mid-iteration.
@@ -245,16 +250,31 @@ const startServer = async (): Promise<void> => {
       logger.warn("ENABLE_SCANNERS is not true - no scans will run");
     }
 
+    const monitoringStackStatus = await checkMonitoringStack();
+
     logger.info(
       {
         metricsEndpoint: "/metrics",
         alertingConfigured: Boolean(process.env.ALERT_WEBHOOK_URL),
         alertCooldownMs:
           Number(process.env.ALERT_COOLDOWN_MS) || 15 * 60 * 1000,
+        prometheusReachable: monitoringStackStatus.prometheus,
+        grafanaReachable: monitoringStackStatus.grafana,
       },
       "Monitoring active",
     );
 
+    if (monitoringStackStatus.prometheus === false) {
+      logger.warn(
+        "PROMETHEUS_URL is configured but Prometheus did not respond healthy - metrics may not be scraped",
+      );
+    }
+    if (monitoringStackStatus.grafana === false) {
+      logger.warn(
+        "GRAFANA_URL is configured but Grafana did not respond healthy",
+      );
+    }
+    
     // Start HTTP Server
     httpServer = app.listen(PORT, () => {
       logger.info(

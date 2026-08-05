@@ -1,4 +1,9 @@
-import { Registry, Gauge, Counter, Histogram, collectDefaultMetrics } from "prom-client";
+import {
+  Registry,
+  Gauge,
+  Counter,
+  collectDefaultMetrics,
+} from "prom-client";
 
 export const metricsRegistry = new Registry();
 collectDefaultMetrics({ register: metricsRegistry }); // process CPU/memory/event-loop, free baseline
@@ -49,3 +54,31 @@ export const seedingGasStuckGauge = new Gauge({
   help: "Deposits sitting in seeding_gas past the stuck threshold",
   registers: [metricsRegistry],
 });
+
+export async function checkMonitoringStack(): Promise<{
+  prometheus: boolean | "not configured";
+  grafana: boolean | "not configured";
+}> {
+  const check = async (
+    url: string | undefined,
+    path: string,
+  ): Promise<boolean | "not configured"> => {
+    if (!url) return "not configured";
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${url}${path}`, { signal: controller.signal });
+      clearTimeout(timeout);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const [prometheus, grafana] = await Promise.all([
+    check(process.env.PROMETHEUS_URL, "/-/healthy"),
+    check(process.env.GRAFANA_URL, "/api/health"),
+  ]);
+
+  return { prometheus, grafana };
+}
