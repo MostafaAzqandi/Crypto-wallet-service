@@ -2,18 +2,31 @@ groups:
   - name: wallet-service.rules
     rules:
       # ---------------------------------------------------------------
-      # Scrape target itself
+      # Scrape targets themselves
       # ---------------------------------------------------------------
-      - alert: WalletServiceDown
-        expr: up{job="wallet-service"} == 0
+      - alert: WalletApiDown
+        expr: up{job="wallet-service-api"} == 0
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "Wallet service is not being scraped"
+          summary: "Wallet API server is not being scraped"
           description: >-
-            Prometheus has not been able to scrape the wallet-service /metrics
-            endpoint for 2 minutes. The process may be down or unreachable.
+            Prometheus has not been able to scrape wallet-service-api for 2
+            minutes. Deposit-address and transaction endpoints may be
+            unreachable by the exchange.
+
+      - alert: WalletWorkerDown
+        expr: up{job="wallet-service-worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Wallet scanner/sweep worker is not being scraped"
+          description: >-
+            Prometheus has not been able to scrape wallet-service-worker for
+            2 minutes. Deposit scanning and sweeping have likely stopped
+            entirely - this is more urgent than the API being down.
 
       # ---------------------------------------------------------------
       # Scanners
@@ -162,7 +175,7 @@ groups:
       # Deposit ingestion going quiet (informational - tune per volume)
       # ---------------------------------------------------------------
       - alert: NoDepositsDetected
-        expr: rate(deposits_detected_total[3h]) == 0
+        expr: sum(rate(deposits_detected_total[3h])) == 0
         for: 0m
         labels:
           severity: info

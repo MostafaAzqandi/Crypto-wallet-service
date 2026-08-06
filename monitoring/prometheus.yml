@@ -1,5 +1,6 @@
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 rule_files:
   - "alerts.yml"
@@ -10,9 +11,17 @@ alerting:
         - targets: ["alertmanager:9093"]
 
 scrape_configs:
-  - job_name: wallet-service
+  - job_name: wallet-service-api
     static_configs:
       - targets: ["host.docker.internal:5000"]
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics_token
+
+  - job_name: wallet-service-worker
+    static_configs:
+      - targets: ["host.docker.internal:5001"]
     metrics_path: /metrics
     authorization:
       type: Bearer

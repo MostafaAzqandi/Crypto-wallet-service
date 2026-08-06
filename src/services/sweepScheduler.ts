@@ -13,7 +13,6 @@ import {
   confirmedNotSweptGauge,
   seedingGasStuckGauge,
 } from "../config/metrics.js";
-
 import { AlertService } from "./alertService.js";
 
 function isBlockchain(value: string): value is Blockchain {
@@ -102,7 +101,6 @@ export class SweepScheduler {
     const confirmedBacklog = eligibleTxs.filter(
       (tx) => tx.status === "confirmed",
     ).length;
-    confirmedNotSweptGauge.set(confirmedBacklog);
 
     const backlogThreshold =
       Number(process.env.SWEEP_BACKLOG_ALERT_THRESHOLD) || 50;

@@ -4,10 +4,11 @@
   "description": "A secure, high-performance standalone wallet management microservice designed to handle multi-chain crypto deposits, real-time blockchain monitoring via high-speed caching, and automated sweeping logic. Built with Node.js, TypeScript, MongoDB, and Redis.",
   "main": "index.js",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
-    "db:seed": "tsx src/scripts/seedAssets.ts",
+    "start:api": "node dist/apiServer.js",
+    "start:worker": "node dist/scannerWorker.js",
+    "dev:api": "tsx watch src/apiServer.ts",
+    "dev:worker": "tsx watch src/scannerWorker.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"

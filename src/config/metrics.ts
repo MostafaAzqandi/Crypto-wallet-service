@@ -1,9 +1,11 @@
-import {
-  Registry,
-  Gauge,
-  Counter,
-  collectDefaultMetrics,
-} from "prom-client";
+import { Registry, Gauge, Counter, collectDefaultMetrics } from "prom-client";
+
+interface PrometheusTarget {
+  labels: { job: string; instance: string };
+  health: "up" | "down" | "unknown";
+  lastScrape: string;
+  lastError: string;
+}
 
 export const metricsRegistry = new Registry();
 collectDefaultMetrics({ register: metricsRegistry }); // process CPU/memory/event-loop, free baseline
@@ -81,4 +83,86 @@ export async function checkMonitoringStack(): Promise<{
   ]);
 
   return { prometheus, grafana };
+}
+
+export async function checkScrapeTargetHealth(): Promise<
+  | {
+      api: {
+        status:
+          | "confirmed_up"
+          | "confirmed_down"
+          | "not_found"
+          | "check_failed";
+        detail?: string;
+      };
+      worker: {
+        status:
+          | "confirmed_up"
+          | "confirmed_down"
+          | "not_found"
+          | "check_failed";
+        detail?: string;
+      };
+    }
+  | { status: "not_configured" }
+> {
+  const prometheusUrl = process.env.PROMETHEUS_URL;
+  if (!prometheusUrl) return { status: "not_configured" };
+
+  const checkJob = (
+    activeTargets: PrometheusTarget[],
+    jobName: string,
+  ): {
+    status: "confirmed_up" | "confirmed_down" | "not_found";
+    detail?: string;
+  } => {
+    const target = activeTargets.find((t) => t.labels.job === jobName);
+
+    if (!target) {
+      return {
+        status: "not_found",
+        detail: `No target with job=${jobName} found in Prometheus's config`,
+      };
+    }
+
+    if (target.health !== "up") {
+      return {
+        status: "confirmed_down",
+        detail: target.lastError || "Target reported unhealthy",
+      };
+    }
+
+    return { status: "confirmed_up", detail: target.lastScrape };
+  };
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(`${prometheusUrl}/api/v1/targets`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      const failed = {
+        status: "check_failed" as const,
+        detail: `Prometheus API returned ${res.status}`,
+      };
+      return { api: failed, worker: failed };
+    }
+
+    const data = await res.json();
+    const activeTargets: PrometheusTarget[] = data?.data?.activeTargets ?? [];
+
+    return {
+      api: checkJob(activeTargets, "wallet-service-api"),
+      worker: checkJob(activeTargets, "wallet-service-worker"),
+    };
+  } catch (err) {
+    const failed = {
+      status: "check_failed" as const,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+    return { api: failed, worker: failed };
+  }
 }

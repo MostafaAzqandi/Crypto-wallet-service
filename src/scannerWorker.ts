@@ -1,16 +1,11 @@
-import express, { Request, Response } from "express";
-import dotenv from "dotenv";
+import express from "express";
 import mongoose from "mongoose";
-import { connectDatabase } from "./config/database.js";
-import { connectRedis } from "./config/redis.js";
-import { walletRouter } from "./routes/walletRoutes.js";
-import { transactionRouter } from "./routes/transactionRoutes.js";
-import { webhookRouter } from "./routes/webhookRoutes.js";
-import { assetConfigRouter } from "./routes/assetConfigRoutes.js";
+import { bootstrapInfrastructure } from "./bootstrap.js";
+import { redisClient } from "./config/redis.js";
 import { Wallet } from "./models/Wallet.js";
 import { WalletService } from "./services/walletService.js";
-import { redisClient } from "./config/redis.js";
 import { ConfirmationTracker } from "./services/confirmationTracker.js";
+import { SweepScheduler } from "./services/sweepScheduler.js";
 import { logger } from "./config/logger.js";
 import { EvmScanner } from "./services/scanners/evmScanner.js";
 import { SolanaScanner } from "./services/scanners/solanaScanner.js";
@@ -19,69 +14,18 @@ import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
 import { IBlockchainScanner } from "./types/index.js";
 import webhookWorker from "./services/queue/webhookWorker.js";
-import { globalErrorHandler } from "./middlewares/errorHandler.js";
-import { SweepScheduler } from "./services/sweepScheduler.js";
-import { checkMonitoringStack, metricsRegistry } from "./config/metrics.js";
+import {
+  metricsRegistry,
+  checkMonitoringStack,
+  checkScrapeTargetHealth,
+} from "./config/metrics.js";
 import { validateMetricsAccess } from "./middlewares/validateMetricsAccess.js";
-dotenv.config();
+import { globalErrorHandler } from "./middlewares/errorHandler.js";
 
 const confirmationTracker = new ConfirmationTracker();
 let sweepScheduler: SweepScheduler | null = null;
-const PORT: number = Number(process.env.PORT) || 5000;
-const app = express();
-
-// TRUST_PROXY: deliberately not set by default. The correct value depends
-// entirely on the exchange's actual deployment topology (whether this
-// service sits behind a load balancer/reverse proxy, and which one) -
-// something outside this repo's control, so it isn't guessed here.
-//
-// Set TRUST_PROXY in .env once that topology is known:
-//   - Behind exactly one proxy you control (nginx, a single ALB): "1"
-//   - Behind a known, fixed proxy IP/CIDR range: the IP or CIDR itself
-//   - Not behind any proxy (direct connections): leave unset entirely
-//
-// Do NOT set this speculatively - an incorrect value is a security
-// regression in either direction: too permissive makes X-Forwarded-For
-// spoofable (defeats the IP whitelist in auth.ts), too strict rejects
-// legitimate traffic. See security.md's "IP whitelisting" row.
-if (process.env.TRUST_PROXY) {
-  app.set("trust proxy", process.env.TRUST_PROXY);
-}
-
-// Registry to keep track of running scanners
 let scanners: IBlockchainScanner[] = [];
-
-app.use(express.json());
-
-// Routes
-app.use("/api/v1/wallets", walletRouter);
-app.use("/api/v1/transactions", transactionRouter);
-app.use("/api/v1/webhooks", webhookRouter);
-app.use("/api/v1/assets", assetConfigRouter);
-
-// Upgraded Health Check
-app.get("/health", (req: Request, res: Response) => {
-  const scannerStatuses = scanners.map((s) => ({
-    blockchain: s.blockchain,
-    status: s.status(),
-  }));
-  const isHealthy = scannerStatuses.every((s) => s.status === "running");
-
-  res.status(isHealthy ? 200 : 503).json({
-    status: isHealthy ? "success" : "degraded",
-    scanners: scannerStatuses,
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// Metrics
-app.get("/metrics", validateMetricsAccess, async (req, res) => {
-  res.set("Content-Type", metricsRegistry.contentType);
-  res.end(await metricsRegistry.metrics());
-});
-
-// Errorhandler
-app.use(globalErrorHandler);
+let metricsServer: ReturnType<typeof express.application.listen> | undefined;
 
 const seedRedisAddressCache = async (): Promise<void> => {
   const wallets = await Wallet.find({}, { address: 1, blockchain: 1 });
@@ -104,7 +48,6 @@ const seedRedisAddressCache = async (): Promise<void> => {
 
   for (const [blockchain, addresses] of byChain) {
     const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
-    // sAdd accepts an array - one round trip per chain instead of one per address
     await redisClient.sAdd(cacheKey, addresses);
     logger.info(
       { blockchain, count: addresses.length },
@@ -118,13 +61,11 @@ const seedRedisAddressCache = async (): Promise<void> => {
   );
 };
 
-let httpServer: ReturnType<typeof app.listen> | undefined;
-
 function registerShutdownHandlers(): void {
   let shuttingDown = false;
 
   const shutdown = async (signal: string): Promise<void> => {
-    if (shuttingDown) return; // ignore a second SIGTERM/SIGINT while already shutting down
+    if (shuttingDown) return;
     shuttingDown = true;
 
     logger.info(
@@ -136,11 +77,11 @@ function registerShutdownHandlers(): void {
       logger.error("Graceful shutdown timed out - forcing exit");
       process.exit(1);
     }, 15000);
-    forceExitTimer.unref(); // don't let this timer itself keep the process alive
+    forceExitTimer.unref();
 
     try {
-      httpServer?.close();
-      logger.info("HTTP server stopped accepting new connections");
+      metricsServer?.close();
+      logger.info("Scanner worker metrics endpoint stopped");
 
       confirmationTracker.stop();
       sweepScheduler?.stop();
@@ -151,8 +92,6 @@ function registerShutdownHandlers(): void {
         "Scanners, confirmation tracker, and sweep scheduler signaled to stop",
       );
 
-      // Give in-flight loop iterations a moment to notice isRunning flipped
-      // and exit their current cycle cleanly, rather than force-killing mid-iteration.
       await new Promise((r) => setTimeout(r, 2000));
 
       await webhookWorker.close();
@@ -177,18 +116,14 @@ function registerShutdownHandlers(): void {
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-const startServer = async (): Promise<void> => {
+const startWorker = async (): Promise<void> => {
   try {
-    // Initialize Infrastructure
-    await connectDatabase();
-    await connectRedis();
-    logger.info("Data layers initialized successfully");
+    await bootstrapInfrastructure();
 
-    // Seed cache before starting scanners
     await seedRedisAddressCache();
 
-    // Initialize confirmationtraker
     confirmationTracker.start();
+
     if (process.env.ENABLE_SWEEPERS === "true") {
       sweepScheduler = new SweepScheduler();
       sweepScheduler.start();
@@ -205,7 +140,6 @@ const startServer = async (): Promise<void> => {
       );
     }
 
-    // Initialize Scanners
     if (process.env.ENABLE_SCANNERS === "true") {
       scanners = [];
 
@@ -250,23 +184,58 @@ const startServer = async (): Promise<void> => {
       logger.warn("ENABLE_SCANNERS is not true - no scans will run");
     }
 
+    const metricsApp = express();
+
+    // This is what let you catch the BSC-scanner outage a few turns back by
+    // eye on the dashboard - without it, a crashed/stuck worker process has
+    // no external signal for whatever's supposed to restart or alert on it
+    // (docker healthcheck, k8s liveness probe, etc).
+    metricsApp.get("/health", (req, res) => {
+      const scannerStatuses = scanners.map((s) => ({
+        blockchain: s.blockchain,
+        status: s.status(),
+      }));
+      const isHealthy = scannerStatuses.every((s) => s.status === "running");
+
+      res.status(isHealthy ? 200 : 503).json({
+        status: isHealthy ? "success" : "degraded",
+        process: "worker",
+        scanners: scannerStatuses,
+        timestamp: new Date().toISOString(),
+      });
+    });
+
+    metricsApp.get("/metrics", validateMetricsAccess, async (req, res) => {
+      res.set("Content-Type", metricsRegistry.contentType);
+      res.end(await metricsRegistry.metrics());
+    });
+
+    metricsApp.use(globalErrorHandler);
+
+    const metricsPort = Number(process.env.WORKER_METRICS_PORT) || 5001;
+    metricsServer = metricsApp.listen(metricsPort, () => {
+      logger.info(
+        { port: metricsPort },
+        "Scanner worker metrics endpoint running",
+      );
+    });
+
     const monitoringStackStatus = await checkMonitoringStack();
 
     logger.info(
       {
-        metricsEndpoint: "/metrics",
         alertingConfigured: Boolean(process.env.ALERT_WEBHOOK_URL),
         alertCooldownMs:
           Number(process.env.ALERT_COOLDOWN_MS) || 15 * 60 * 1000,
         prometheusReachable: monitoringStackStatus.prometheus,
         grafanaReachable: monitoringStackStatus.grafana,
       },
-      "Monitoring active",
+      "Scanner worker monitoring active",
     );
 
     if (monitoringStackStatus.prometheus === false) {
       logger.warn(
-        "PROMETHEUS_URL is configured but Prometheus did not respond healthy - metrics may not be scraped",
+        "PROMETHEUS_URL is configured but Prometheus did not respond healthy",
       );
     }
     if (monitoringStackStatus.grafana === false) {
@@ -274,14 +243,33 @@ const startServer = async (): Promise<void> => {
         "GRAFANA_URL is configured but Grafana did not respond healthy",
       );
     }
-    
-    // Start HTTP Server
-    httpServer = app.listen(PORT, () => {
-      logger.info(
-        { port: PORT, env: process.env.NODE_ENV },
-        "Wallet server running",
-      );
-    });
+
+    // Give Prometheus at least two scrape cycles to have actually hit this
+    // process's /metrics before checking - checking immediately would just
+    // report "not scraped yet" as a false negative.
+    setTimeout(async () => {
+      const scrapeStatus = await checkScrapeTargetHealth();
+
+      if (!("worker" in scrapeStatus)) {
+        // not_configured - PROMETHEUS_URL not set, nothing to check
+        return;
+      }
+
+      const { status, detail } = scrapeStatus.worker;
+      if (status === "confirmed_up") {
+        logger.info(
+          { lastScrape: detail },
+          "Confirmed: Prometheus is actively scraping the scanner worker",
+        );
+      } else {
+        logger.warn(
+          { status, detail },
+          "Prometheus scrape-target verification did not confirm healthy scraping for the scanner worker",
+        );
+      }
+    }, 30000);
+
+    logger.info("Scanner worker running");
 
     registerShutdownHandlers();
   } catch (error) {
@@ -290,4 +278,4 @@ const startServer = async (): Promise<void> => {
   }
 };
 
-startServer();
+startWorker();
