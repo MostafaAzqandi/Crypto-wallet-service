@@ -102,6 +102,8 @@ export class EvmScanner implements IBlockchainScanner {
 
   private async loop(): Promise<void> {
     const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+    const batchSize =
+      Number(process.env[`${this.blockchain}_SCAN_BATCH_SIZE`]) || 10;
 
     while (this.isRunning) {
       try {
@@ -111,30 +113,44 @@ export class EvmScanner implements IBlockchainScanner {
         }
 
         const latest = await this.provider.getBlockNumber();
+
+        if (this.currentBlock > latest) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+
+        const toBlock = Math.min(this.currentBlock + batchSize - 1, latest);
         scannerLagBlocks.set(
           { blockchain: this.blockchain },
           Math.max(0, latest - this.currentBlock),
         );
 
-        if (this.currentBlock > latest) {
-          await new Promise((r) => setTimeout(r, 4000));
-          continue;
-        }
+        // Fetch the whole batch's blocks concurrently, not sequentially
+        const blockNumbers = Array.from(
+          { length: toBlock - this.currentBlock + 1 },
+          (_, i) => this.currentBlock + i,
+        );
+        const blocks = await Promise.all(
+          blockNumbers.map((n) => this.provider.getBlock(n, true)),
+        );
 
-        // Prefetch full block transactions to avoid sequential RPC roundtrips
-        const block = await this.provider.getBlock(this.currentBlock, true);
-
-        if (block && block.prefetchedTransactions) {
+        for (const block of blocks) {
+          if (!block?.prefetchedTransactions) continue;
           for (const rawTx of block.prefetchedTransactions) {
             if (rawTx && typeof rawTx !== "string") {
-              const tx = rawTx as TransactionResponse;
-              await this.checkNativeDeposit(tx);
+              await this.checkNativeDeposit(rawTx as TransactionResponse);
             }
           }
-          await this.checkTokenDeposits(this.currentBlock, abiCoder);
         }
 
-        this.currentBlock++;
+        // One ranged getLogs call covers the whole batch's token transfers
+        await this.checkTokenDepositsRanged(
+          this.currentBlock,
+          toBlock,
+          abiCoder,
+        );
+
+        this.currentBlock = toBlock + 1;
         await CursorStore.save(this.blockchain, this.currentBlock);
 
         if (this.hasError) {
@@ -209,13 +225,38 @@ export class EvmScanner implements IBlockchainScanner {
     );
   }
 
-  private async checkTokenDeposits(
-    blockNumber: number,
+  private async checkTokenDepositsRanged(
+    fromBlock: number,
+    toBlock: number,
+    abiCoder: ethers.AbiCoder,
+  ): Promise<void> {
+    // Free-tier RPC providers commonly cap eth_getLogs to a small block
+    // range (10 is a frequent limit) even when they're fine with a much
+    // larger getBlock batch - so this is deliberately a separate knob from
+    // {CHAIN}_SCAN_BATCH_SIZE, not reused from it. Chunking here means a
+    // larger scan batch size for block-fetching doesn't break log queries
+    // on a provider with a tighter getLogs limit.
+    const maxLogsRange =
+      Number(process.env[`${this.blockchain}_LOGS_RANGE_LIMIT`]) || 10;
+
+    for (
+      let chunkStart = fromBlock;
+      chunkStart <= toBlock;
+      chunkStart += maxLogsRange
+    ) {
+      const chunkEnd = Math.min(chunkStart + maxLogsRange - 1, toBlock);
+      await this.fetchAndProcessTokenLogs(chunkStart, chunkEnd, abiCoder);
+    }
+  }
+
+  private async fetchAndProcessTokenLogs(
+    fromBlock: number,
+    toBlock: number,
     abiCoder: ethers.AbiCoder,
   ): Promise<void> {
     const logs = await this.provider.getLogs({
-      fromBlock: blockNumber,
-      toBlock: blockNumber,
+      fromBlock,
+      toBlock,
       topics: [ERC20_TRANSFER_TOPIC],
     });
 
@@ -246,7 +287,7 @@ export class EvmScanner implements IBlockchainScanner {
           amount,
           tokenConfig.symbol,
           log.index,
-          blockNumber,
+          log.blockNumber,
         );
       }
     }
