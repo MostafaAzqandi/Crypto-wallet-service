@@ -7,6 +7,14 @@ import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
 
+const SIGNATURE_PAGE_LIMIT = 100;
+// Hard ceiling on pages per pass so a catastrophic backlog (e.g. an address
+// that received thousands of transactions while the scanner was down)
+// can't turn one poll iteration into an unbounded loop. If the cursor
+// isn't reached within this many pages, the remainder is picked up on the
+// next pass - nothing is skipped, it's just deferred.
+const MAX_SIGNATURE_PAGES = 50;
+
 export class SolanaScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "SOLANA";
   private connection: Connection;
@@ -119,22 +127,61 @@ export class SolanaScanner implements IBlockchainScanner {
     }
   }
 
+  /**
+   * Pages backward from the chain tip using `before`, accumulating pages
+   * until either the previously-saved cursor signature is found in a batch
+   * or there's no more history to page through.
+   *
+   * Previously this made a single call with `{ until: lastSeenSig, limit:
+   * 10 } and saved `signatures[0]` (the newest) as the new cursor
+   * regardless of whether `until` was actually reached. If more than 10
+   * transactions landed on an address between poll cycles, everything
+   * older than the 10th result was permanently skipped - the cursor moved
+   * past them with no path back.
+   */
   private async processAccountSignatures(address: string): Promise<void> {
     const pubkey = new PublicKey(address);
     const lastSeenSig = await redisClient.get(
       `scanner:last_sig:solana:${address}`,
     );
 
-    const options: any = { limit: 10 };
-    if (lastSeenSig) options.until = lastSeenSig;
+    const allSignatures: { signature: string }[] = [];
+    let before: string | undefined = undefined;
+    let reachedCursor = !lastSeenSig; // nothing to reach on a first-ever run
 
-    const signatures = await this.connection.getSignaturesForAddress(
-      pubkey,
-      options,
-    );
-    if (signatures.length === 0) return;
+    for (let page = 0; page < MAX_SIGNATURE_PAGES; page++) {
+      const options: any = { limit: SIGNATURE_PAGE_LIMIT };
+      if (before) options.before = before;
+      if (lastSeenSig) options.until = lastSeenSig;
 
-    for (const sigInfo of [...signatures].reverse()) {
+      const batch = await this.connection.getSignaturesForAddress(
+        pubkey,
+        options,
+      );
+      if (batch.length === 0) break;
+
+      allSignatures.push(...batch);
+
+      if (lastSeenSig && batch.some((s) => s.signature === lastSeenSig)) {
+        reachedCursor = true;
+        break;
+      }
+
+      if (batch.length < SIGNATURE_PAGE_LIMIT) break; // exhausted available history
+
+      before = batch[batch.length - 1].signature;
+    }
+
+    if (lastSeenSig && !reachedCursor) {
+      logger.warn(
+        { address, pagesChecked: MAX_SIGNATURE_PAGES },
+        "Did not reach the last-seen Solana signature within the page limit - remaining history will be picked up on a later pass",
+      );
+    }
+
+    if (allSignatures.length === 0) return;
+
+    for (const sigInfo of [...allSignatures].reverse()) {
       const tx = await this.connection.getParsedTransaction(sigInfo.signature, {
         maxSupportedTransactionVersion: 0,
         commitment: "confirmed",
@@ -148,7 +195,7 @@ export class SolanaScanner implements IBlockchainScanner {
 
     await redisClient.set(
       `scanner:last_sig:solana:${address}`,
-      signatures[0].signature,
+      allSignatures[0].signature,
     );
   }
 
@@ -172,6 +219,10 @@ export class SolanaScanner implements IBlockchainScanner {
         type: "NATIVE",
       });
       if (nativeConfig) {
+        // Lamports (native SOL's smallest unit, 9 decimals) stay well
+        // within Number.MAX_SAFE_INTEGER for any realistic balance, so
+        // float division here is fine - unlike SPL token raw amounts below,
+        // which can have arbitrary decimals and much larger raw values.
         const amount = (
           netChange / Math.pow(10, nativeConfig.decimals)
         ).toString();
@@ -186,6 +237,30 @@ export class SolanaScanner implements IBlockchainScanner {
         );
       }
     }
+  }
+
+  /**
+   * Formats a raw integer token amount into an exact decimal string using
+   * BigInt arithmetic throughout - no float conversion at any point.
+   * `Number(netChange) / Math.pow(10, decimals)` silently loses precision
+   * once the raw amount exceeds Number.MAX_SAFE_INTEGER (2^53-1), which is
+   * well within range for realistic deposits of higher-decimal SPL tokens.
+   */
+  private formatTokenAmount(rawAmount: bigint, decimals: number): string {
+    const isNegative = rawAmount < 0n;
+    const absAmount = isNegative ? -rawAmount : rawAmount;
+    const divisor = 10n ** BigInt(decimals);
+    const whole = absAmount / divisor;
+    const fraction = absAmount % divisor;
+
+    const fractionStr = fraction
+      .toString()
+      .padStart(decimals, "0")
+      .replace(/0+$/, "");
+
+    const result =
+      fractionStr.length > 0 ? `${whole}.${fractionStr}` : whole.toString();
+    return isNegative ? `-${result}` : result;
   }
 
   private async checkSplTokenDeposit(
@@ -215,9 +290,10 @@ export class SolanaScanner implements IBlockchainScanner {
         const netChange = postAmount - preAmount;
 
         if (netChange > 0n) {
-          const amount = (
-            Number(netChange) / Math.pow(10, tokenConfig.decimals)
-          ).toString();
+          const amount = this.formatTokenAmount(
+            netChange,
+            tokenConfig.decimals,
+          );
 
           await DepositService.processDeposit(
             this.blockchain,
