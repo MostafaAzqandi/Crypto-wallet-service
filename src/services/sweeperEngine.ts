@@ -105,7 +105,7 @@ export class SweeperEngine {
           balance: balance.toString(),
           estimatedFee: estimatedFee.toString(),
         },
-        "Balance too low to cover gas - needs seeding first (not yet implemented)",
+        "Balance too low to cover gas - needs seeding first!",
       );
       return;
     }

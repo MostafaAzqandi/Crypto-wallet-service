@@ -106,13 +106,15 @@ export class TronScanner implements IBlockchainScanner {
   }
 
   private async loop(): Promise<void> {
+    const batchSize = Number(process.env.TRON_SCAN_BATCH_SIZE) || 10;
+
     while (this.isRunning) {
       try {
         if (Date.now() - this.lastTokenSyncAt > this.TOKEN_SYNC_INTERVAL_MS) {
           await this.syncSupportedTokens();
           this.lastTokenSyncAt = Date.now();
         }
-        
+
         const latest = await this.getLatestBlockNumber();
         scannerLagBlocks.set(
           { blockchain: this.blockchain },
@@ -120,18 +122,28 @@ export class TronScanner implements IBlockchainScanner {
         );
 
         if (this.currentBlock > latest) {
-          await new Promise((r) => setTimeout(r, 4000));
+          await new Promise((r) => setTimeout(r, 3000));
           continue;
         }
 
-        const res = await fetch(`${this.rpcUrl}/wallet/getblockbynum`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ num: this.currentBlock }),
-        });
-        const block: any = await res.json();
+        const toBlock = Math.min(this.currentBlock + batchSize - 1, latest);
+        const blockNumbers = Array.from(
+          { length: toBlock - this.currentBlock + 1 },
+          (_, i) => this.currentBlock + i,
+        );
 
-        if (block && block.transactions) {
+        // TRON has no ranged block-fetch RPC equivalent to EVM's getLogs -
+        // fetch the whole batch's blocks concurrently instead of one
+        // sequential round-trip per block.
+        const blocks = await Promise.all(
+          blockNumbers.map((n) => this.fetchBlock(n)),
+        );
+
+        for (let i = 0; i < blocks.length; i++) {
+          const block = blocks[i];
+          const blockNumber = blockNumbers[i];
+          if (!block?.transactions) continue;
+
           for (
             let txIndex = 0;
             txIndex < block.transactions.length;
@@ -140,11 +152,12 @@ export class TronScanner implements IBlockchainScanner {
             await this.processTronTransaction(
               block.transactions[txIndex],
               txIndex,
+              blockNumber,
             );
           }
         }
 
-        this.currentBlock++;
+        this.currentBlock = toBlock + 1;
         await CursorStore.save(this.blockchain, this.currentBlock);
 
         if (this.hasError) {
@@ -180,9 +193,19 @@ export class TronScanner implements IBlockchainScanner {
     }
   }
 
+  private async fetchBlock(blockNumber: number): Promise<any> {
+    const res = await fetch(`${this.rpcUrl}/wallet/getblockbynum`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ num: blockNumber }),
+    });
+    return res.json();
+  }
+
   private async processTronTransaction(
     tx: any,
     txIndex: number,
+    blockNumber: number,
   ): Promise<void> {
     const txID = tx.txID;
     const contract = tx.raw_data?.contract?.[0];
@@ -190,15 +213,14 @@ export class TronScanner implements IBlockchainScanner {
 
     const contractType = contract.type;
     const value = contract.parameter?.value;
-    const blockNumberAtProcessing = this.currentBlock;
+    // blockNumberAtProcessing removed - blockNumber is now passed in directly
 
-    // Native TRX Transfers
     if (contractType === "TransferContract") {
       try {
         const fromAddressBase58 = this.convertHexToBase58(value.owner_address);
         const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
         if (fromAddressBase58 === hotWalletAddress) {
-          return; // internal seeding transfer, not a customer deposit
+          return;
         }
 
         const toAddressBase58 = this.convertHexToBase58(value.to_address);
@@ -219,7 +241,6 @@ export class TronScanner implements IBlockchainScanner {
               Number(value.amount) / Math.pow(10, nativeConfig.decimals)
             ).toString();
 
-            // Route native TRX straight to the unified processor layer
             await DepositService.processDeposit(
               this.blockchain,
               toAddressBase58,
@@ -227,7 +248,7 @@ export class TronScanner implements IBlockchainScanner {
               amount,
               nativeConfig.symbol,
               0,
-              blockNumberAtProcessing,
+              blockNumber,
             );
           }
         }
@@ -236,13 +257,11 @@ export class TronScanner implements IBlockchainScanner {
       }
     }
 
-    // Smart Contract Calls (TRC20 Tokens)
     if (contractType === "TriggerSmartContract") {
       try {
         const contractAddress = this.convertHexToBase58(value.contract_address);
         const dataHex = value.data;
 
-        // Check if method is standard transfer(address,uint256) -> a9059cbb
         if (dataHex && dataHex.startsWith("a9059cbb")) {
           const tokenConfig = this.supportedTokens.get(contractAddress);
           if (!tokenConfig) return;
@@ -263,7 +282,6 @@ export class TronScanner implements IBlockchainScanner {
               rawAmount / Math.pow(10, tokenConfig.decimals)
             ).toString();
 
-            // Route TRC20 transfer parameter details to the unified processor layer
             await DepositService.processDeposit(
               this.blockchain,
               targetAddressBase58,
@@ -271,13 +289,13 @@ export class TronScanner implements IBlockchainScanner {
               amount,
               tokenConfig.symbol,
               txIndex,
-              blockNumberAtProcessing,
+              blockNumber,
             );
           }
         }
       } catch (err) {
         logger.error(
-          { err, blockchain: "TRON", blockNumber: this.currentBlock, tx: txID },
+          { err, blockchain: "TRON", blockNumber, tx: txID },
           "Failed TRC20 processing",
         );
       }

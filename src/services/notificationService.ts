@@ -46,7 +46,7 @@ export class NotificationService {
     const { Transaction } = await import("../models/Transaction.js");
 
     const missed = await Transaction.find({
-      status: { $in: ["confirmed", "failed", "completed"] },
+      status: { $in: ["detected", "confirmed", "failed", "completed"] },
       notifiedAt: null,
     });
 

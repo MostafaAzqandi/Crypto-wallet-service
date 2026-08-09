@@ -271,11 +271,13 @@ export class ConfirmationTracker {
           { txHash: tx.txHash },
           "Solana deposit confirmed (finalized)",
         );
-
-        await tx.save();
-        await NotificationService.notifyStatusChange(tx);
-        await this.triggerEventModeSweepIfEligible(tx);
+      } else {
+        continue; // not finalized yet - leave as detected, check again next pass
       }
+      
+      await tx.save();
+      await NotificationService.notifyStatusChange(tx);
+      await this.triggerEventModeSweepIfEligible(tx);
     }
   }
 
