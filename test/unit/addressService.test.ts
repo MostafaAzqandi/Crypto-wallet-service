@@ -45,14 +45,33 @@ describe("AddressService.generateBitcoinAddress", () => {
     expect(address).toMatch(/^(bc1|tb1)/);
   });
 
-  it.skip("normalizes zpub/ypub prefixes to standard xpub before deriving", () => {
-    // This is the exact detail flagged as correctly-handled in the very
-    // first review of this codebase - worth a real regression test.
-    const ZPUB_EQUIVALENT =
-      "<a zpub encoding the same key material as TEST_XPUB_BTC>";
-    const fromXpub = AddressService.generateBitcoinAddress(TEST_XPUB_BTC, 0);
-    const fromZpub = AddressService.generateBitcoinAddress(ZPUB_EQUIVALENT, 0);
-    expect(fromXpub).toBe(fromZpub);
+  it("normalizes vpub prefixes to standard tpub before deriving, and produces the same address as the equivalent tpub", () => {
+    // Same key material as TEST_XPUB_BTC above, re-encoded with vpub's
+    // (Native SegWit Testnet) version bytes instead of tpub's - generated
+    // and independently cross-checked via a standalone Base58Check
+    // decode/rewrite/re-encode (not reusing AddressService's own logic),
+    // so this test doesn't just check the implementation against itself.
+    const VPUB_EQUIVALENT =
+      "vpub5YbCuWeh2XUJ2DgnvmscVWFtjVw4Nph5RSBqSfpX3kSynbsF3fUZASaqxUZBDKVoeTJtvvspzidNhxfamogR4KuEYiLuj9kFcp4vNJzytNS";
+
+    const fromTpub = AddressService.generateBitcoinAddress(TEST_XPUB_BTC, 0);
+    const fromVpub = AddressService.generateBitcoinAddress(VPUB_EQUIVALENT, 0);
+
+    expect(fromVpub).toBe(fromTpub);
+  });
+
+  it("rejects an extended public key with an invalid checksum, rather than silently deriving from corrupted key material", () => {
+    // Same VPUB_EQUIVALENT as above with one character flipped inside the
+    // payload - decodes to a *different* byte sequence, so its embedded
+    // checksum no longer matches. This is the exact failure mode bug #9
+    // covered: a mistyped/corrupted extended key should fail loudly at the
+    // checksum-verification step, not derive a wrong address silently.
+    const CORRUPTED_VPUB =
+      "vpub5YbCuWeh2XUJ2DgnvmscVWFtjVw4Nph5RSBqSfpX3kSynbsF3fUZASaqxUZBDKVoeTJtvvspzidNhxfamogR4KuEYiLuj9kFcp4vNJzytNT";
+
+    expect(() =>
+      AddressService.generateBitcoinAddress(CORRUPTED_VPUB, 0),
+    ).toThrow(/checksum/i);
   });
 });
 
