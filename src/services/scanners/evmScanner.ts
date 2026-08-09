@@ -205,6 +205,23 @@ export class EvmScanner implements IBlockchainScanner {
     const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
     if (!isUserWallet) return;
 
+    // A plain value transfer was included in this block, but inclusion
+    // alone doesn't guarantee it succeeded - verify against the receipt
+    // rather than trusting `getBlock` alone. In practice a value-only
+    // transfer to a plain EOA deposit address (no contract code) is very
+    // unlikely to revert, but this is cheap insurance against edge cases
+    // (a deposit address that later has code deployed to it, unusual
+    // client behavior, etc.) and keeps this path consistent with the
+    // token-transfer path, which already only sees *emitted* events.
+    const receipt = await this.provider.getTransactionReceipt(tx.hash);
+    if (!receipt || receipt.status !== 1) {
+      logger.warn(
+        { txHash: tx.hash, blockchain: this.blockchain },
+        "Native transfer did not succeed on-chain - skipping ingestion",
+      );
+      return;
+    }
+
     // Fetch dynamic native configuration to pull the correct asset symbol (ETH or BNB)
     const nativeConfig = await AssetConfig.findOne({
       blockchain: this.blockchain,
@@ -254,6 +271,10 @@ export class EvmScanner implements IBlockchainScanner {
     toBlock: number,
     abiCoder: ethers.AbiCoder,
   ): Promise<void> {
+    // Note: getLogs only ever returns *emitted* events - a reverted
+    // TriggerSmartContract/transfer call never emits its Transfer event,
+    // so this token-deposit path is already immune to the
+    // included-but-reverted class of bug that affects native transfers.
     const logs = await this.provider.getLogs({
       fromBlock,
       toBlock,
