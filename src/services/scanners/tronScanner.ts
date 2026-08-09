@@ -211,9 +211,26 @@ export class TronScanner implements IBlockchainScanner {
     const contract = tx.raw_data?.contract?.[0];
     if (!contract) return;
 
+    // A transaction can be included in a block and still have failed
+    // execution (OUT_OF_ENERGY, REVERT, etc.) - `raw_data` reflects only
+    // what was *attempted*, not the outcome. `tx.ret[0].contractRet` is
+    // where TRON actually records the execution result. Without this
+    // check, a user could trigger a failing TRC20 transfer (e.g. by
+    // draining their own energy first) to a deposit address and be
+    // credited with funds that never moved.
+    const executionResult = tx.ret?.[0]?.contractRet;
+    if (executionResult !== "SUCCESS") {
+      if (executionResult) {
+        logger.debug(
+          { txID, blockNumber, executionResult },
+          "Skipping TRON transaction - execution did not succeed",
+        );
+      }
+      return;
+    }
+
     const contractType = contract.type;
     const value = contract.parameter?.value;
-    // blockNumberAtProcessing removed - blockNumber is now passed in directly
 
     if (contractType === "TransferContract") {
       try {
