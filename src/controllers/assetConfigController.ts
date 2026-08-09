@@ -2,7 +2,7 @@
 import { Request, Response } from "express";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { logger } from "../config/logger.js";
-import { Blockchain } from "../types/index.js";
+import { Blockchain, EVM_CHAINS } from "../types/index.js";
 
 export async function upsertAssetConfig(
   req: Request,
@@ -18,12 +18,24 @@ export async function upsertAssetConfig(
     estimatedGasLimit,
   } = req.body;
 
+  // AssetConfigSchema's `contractAddress` setter reads `this.blockchain` to
+  // decide whether to lowercase EVM addresses - but Mongoose setters run
+  // against the *query*, not a document instance, during
+  // findOneAndUpdate-style updates, so `this.blockchain` is `undefined`
+  // there and the setter silently no-ops. Normalizing explicitly here
+  // means this endpoint behaves correctly regardless of that Mongoose
+  // quirk, matching the casing `EvmScanner`/`Wallet` already expect.
+  const normalizedContractAddress =
+    contractAddress != null && EVM_CHAINS.includes(blockchain as Blockchain)
+      ? String(contractAddress).toLowerCase()
+      : (contractAddress ?? null);
+
   const config = await AssetConfig.findOneAndUpdate(
     { symbol, blockchain },
     {
       $set: {
         type,
-        contractAddress: contractAddress ?? null,
+        contractAddress: normalizedContractAddress,
         decimals,
         minSweepThreshold,
         estimatedGasLimit,
