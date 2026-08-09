@@ -51,6 +51,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",
     "ioredis": "^5.11.1",
+    "ipaddr.js": "^2.2.0",
     "mongoose": "^9.7.4",
     "pino": "^10.3.1",
     "prom-client": "^15.1.3",
