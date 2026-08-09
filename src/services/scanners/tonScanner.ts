@@ -185,7 +185,7 @@ export class TonScanner implements IBlockchainScanner {
     tonTx: any,
   ): Promise<void> {
     const txHash = tonTx.transaction_id.hash;
-    const memo = this.extractMemo(tonTx);
+    const memo = this.extractMemoFromMessage(tonTx.in_msg);
 
     // 1. Check Native TON Token Deposits
     if (tonTx.in_msg && tonTx.in_msg.value > 0) {
@@ -228,9 +228,19 @@ export class TonScanner implements IBlockchainScanner {
     }
   }
 
-  private extractMemo(tonTx: any): string | undefined {
-    const rawBase64 = tonTx.in_msg?.msg_data?.text;
-    if (!rawBase64) return undefined;
+  /**
+   * Decodes a TON text comment from a single message's msg_data, per TON's
+   * 4-byte-opcode-prefixed text convention. Shared by both the top-level
+   * envelope (native deposits) and individual out_msgs (Jetton transfers) -
+   * a Jetton transfer notification's own comment lives on the specific
+   * out_msg carrying the transfer, not on the always-empty top-level
+   * in_msg that merely signals "this is a Jetton notification."
+   */
+  private extractMemoFromMessage(msg: any): string | undefined {
+    const rawBase64 = msg?.msg_data?.text;
+    if (rawBase64 === undefined || rawBase64 === null || rawBase64 === "") {
+      return undefined;
+    }
 
     try {
       const decoded = Buffer.from(rawBase64, "base64");
@@ -251,7 +261,7 @@ export class TonScanner implements IBlockchainScanner {
     address: string,
     tonTx: any,
     txHash: string,
-    memo: string | undefined,
+    envelopeMemo: string | undefined,
   ): Promise<void> {
     const outMsgs = tonTx.out_msgs || [];
     for (let msgIndex = 0; msgIndex < outMsgs.length; msgIndex++) {
@@ -262,10 +272,19 @@ export class TonScanner implements IBlockchainScanner {
       if (!tokenConfig) continue;
 
       if (msg.destination === address && msg.value) {
+        // The top-level in_msg comment is empty by construction for Jetton
+        // transfer notifications - that emptiness is literally the signal
+        // that routed us into this branch. The real user-supplied comment,
+        // if any, lives on this specific out_msg's own payload instead.
+        // envelopeMemo is kept only as a defensive fallback; in practice
+        // it will always be undefined for this code path.
+        const memo =
+          this.extractMemoFromMessage(msg) ?? envelopeMemo ?? undefined;
+
         if (!memo) {
           logger.warn(
-            { address, txHash },
-            "TON Jetton deposit has no memo - cannot attribute to a user, skipping",
+            { address, txHash, sourceAddress },
+            "TON Jetton deposit has no memo on the transfer message - cannot attribute to a user, skipping",
           );
           continue;
         }
