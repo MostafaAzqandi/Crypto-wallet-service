@@ -30,11 +30,22 @@ Creates a deposit address for a user on a given blockchain if one doesn't alread
 {
   "userId": "string",
   "blockchain": "ETHEREUM",
-  "address": "0x..."
+  "address": "0x...",
+  "memo": null
 }
 ```
 
-> **Known inconsistency:** for `blockchain: "TON"`, `address` is currently returned as an object (`{ "address": "...", "memo": "..." }`) instead of a string, because TON deposits are disambiguated by memo rather than by a unique address. Integrators need to special-case TON today. This is flagged in `status.md` as something to normalize (e.g., always returning `{ address, memo: null }` for non-memo chains) before this is finalized as a stable contract.
+`memo` is a stable field on every response, on every chain - `null` for chains that don't use one (everything except TON today), and the disambiguating memo string for TON:
+```json
+{
+  "userId": "string",
+  "blockchain": "TON",
+  "address": "EQC...",
+  "memo": "482013"
+}
+```
+
+`address` is always a plain string on every chain, including TON. (Previously TON returned `address` as a nested object - `{ "address": "...", "memo": "..." }` - while every other chain returned a bare string, forcing integrators to special-case TON. Both are now normalized to the flat shape above.)
 
 **Error responses** follow the shape:
 ```json
@@ -57,12 +68,12 @@ Lists all of a user's deposit addresses across every chain they have one on.
 {
   "userId": "string",
   "wallets": [
-    { "blockchain": "ETHEREUM", "address": "0x...", "createdAt": "2026-07-15T00:00:00.000Z" },
+    { "blockchain": "ETHEREUM", "address": "0x...", "memo": null, "createdAt": "2026-07-15T00:00:00.000Z" },
     { "blockchain": "TON", "address": "EQC...", "memo": "482013", "createdAt": "2026-07-16T00:00:00.000Z" }
   ]
 }
 ```
-`memo` is only present for chains that use one (currently TON).
+`memo` is always present, `null` when the chain doesn't use one - same normalization as the deposit-address endpoint above.
 
 ---
 

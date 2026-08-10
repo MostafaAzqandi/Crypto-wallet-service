@@ -19,13 +19,13 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 8. ~~Implement confirmation-depth tracking per chain~~ — done.
 9. ~~Add input validation to the deposit-address endpoint~~ — done.
 
-## Phase 2 — Complete the core product
+## Phase 2 — Complete the core product — ✅ Complete
 
 10. ~~Implement the sweeper~~ — done for all six chains, native and token assets.
 10a. ~~Automate sweeping~~ — done via `SweepDispatcher`/`SweepScheduler`.
 11. ~~Add the read API~~ - done.
 12. ~~Add a webhook-replay endpoint~~ - done.
-13. Normalize the deposit-address response shape (TON currently returns a different shape — `{address, memo}` — than every other chain's plain string).
+13. ~~Normalize the deposit-address response shape~~ - done. `WalletService.getOrCreateAddress` now always returns `{ address: string, memo: string | null }` regardless of chain, instead of a bare `string` for five chains and `{ address, memo }` for TON specifically. `POST /api/v1/wallets/deposit-address` and `GET /api/v1/wallets/:userId` both surface `memo` as a stable field on every response (`null` for chains that don't use one), rather than TON alone getting a differently-shaped `address` field or `memo` being conditionally present/absent per row. See `api.md` for the updated contract.
 14. ~~Add an `AssetConfig` management surface~~ - done.
 15. ~~Send the "confirmed" notification as its own webhook event~~ — done.
 15a. ~~Document exchange-side guidance in `api.md`~~ — done.

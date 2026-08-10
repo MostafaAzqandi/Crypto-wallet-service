@@ -6,6 +6,11 @@ import { Blockchain } from "../types/index.js"; // Importing your centralized ty
 import { AppError } from "../utils/AppError.js";
 import { logger } from "../config/logger.js";
 
+export interface IDepositAddress {
+  address: string;
+  memo: string | null;
+}
+
 export class WalletService {
   /**
    * Safe helper to normalize address casing for Redis sets based on the network type
@@ -23,26 +28,34 @@ export class WalletService {
   /**
    * Retrieves an existing deposit address configuration for a user or
    * allocates a fresh one safely, keeping the high-speed Redis scanner cache warm.
+   *
+   * Always returns the same shape - `{ address, memo }` - regardless of
+   * chain, with `memo: null` for every chain that doesn't use one. TON used
+   * to be special-cased to return `{ address, memo }` while every other
+   * chain returned a bare string; that inconsistency forced integrators to
+   * special-case TON on every call. See `roadmap.md` item 13 / `api.md`.
    */
   public static async getOrCreateAddress(
     userId: string,
     blockchain: Blockchain, // Explicitly typed with your core Blockchain type!
-  ): Promise<string | { address: string; memo: string }> {
+  ): Promise<IDepositAddress> {
     // 1. Check database for an existing wallet mapping
     const existingWallet = await Wallet.findOne({ userId, blockchain });
     if (existingWallet) {
       if (blockchain === "TON") {
-        return AddressService.generateTonMemoConfig(
+        const tonConfig = AddressService.generateTonMemoConfig(
           existingWallet.address,
           existingWallet.derivationIndex,
         );
+        return { address: tonConfig.address, memo: tonConfig.memo };
       }
-      return existingWallet.address;
+      return { address: existingWallet.address, memo: null };
     }
 
     // 2. Route Solana explicitly to the pre-generated pool allocation pipeline
     if (blockchain === "SOLANA") {
-      return await this.allocateSolanaFromPool(userId);
+      const address = await this.allocateSolanaFromPool(userId);
+      return { address, memo: null };
     }
 
     // 3. Race-Condition Proof Index Synchronization
@@ -137,12 +150,13 @@ export class WalletService {
         const fallbackWallet = await Wallet.findOne({ userId, blockchain });
         if (fallbackWallet) {
           if (blockchain === "TON") {
-            return AddressService.generateTonMemoConfig(
+            const tonConfig = AddressService.generateTonMemoConfig(
               fallbackWallet.address,
               fallbackWallet.derivationIndex,
             );
+            return { address: tonConfig.address, memo: tonConfig.memo };
           }
-          return fallbackWallet.address;
+          return { address: fallbackWallet.address, memo: null };
         }
       }
       throw dbError;
@@ -152,7 +166,7 @@ export class WalletService {
       return { address: derivedAddress, memo: memo! };
     }
 
-    return derivedAddress;
+    return { address: derivedAddress, memo: null };
   }
 
   /**

@@ -8,12 +8,16 @@ export const getOrCreateAddress = async (
 ): Promise<void> => {
   const { userId, blockchain } = req.body;
 
-  const address = await WalletService.getOrCreateAddress(userId, blockchain);
+  const { address, memo } = await WalletService.getOrCreateAddress(
+    userId,
+    blockchain,
+  );
 
   res.status(200).json({
     userId: userId,
-    address: address,
     blockchain: blockchain,
+    address: address,
+    memo: memo,
   });
 };
 
@@ -33,7 +37,11 @@ export async function listUserWallets(
     wallets: wallets.map((w) => ({
       blockchain: w.blockchain,
       address: w.address,
-      ...(w.memo && { memo: w.memo }),
+      // Always present now, null when not applicable - was previously a
+      // conditional spread (`...(w.memo && { memo: w.memo })`), meaning the
+      // field's very presence in the JSON varied per row/chain. Same
+      // normalization as the deposit-address endpoint - see roadmap.md #13.
+      memo: w.memo ?? null,
       createdAt: w.createdAt,
     })),
   });
