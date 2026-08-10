@@ -6,7 +6,18 @@ import { webhookDeliveryTotal } from "../config/metrics.js";
 import { AlertService } from "./alertService.js";
 
 export class NotificationService {
-  public static async notifyStatusChange(tx: ITransactionDocument): Promise<void> {
+  public static async notifyStatusChange(
+    tx: ITransactionDocument,
+  ): Promise<void> {
+    // Reset before attempting - this is what makes retryMissedNotifications
+    // detect a dropped notification for THIS status transition, not just
+    // the document's very first one. Without this, a transaction that
+    // already notified successfully once (e.g. "detected") stays
+    // notifiedAt != null forever, even if a later transition's
+    // ("confirmed"/"completed") enqueue silently fails.
+    tx.notifiedAt = null;
+    await tx.save();
+    
     try {
       await queueDepositWebhook({
         eventId: randomUUID(),
@@ -55,9 +66,13 @@ export class NotificationService {
       return;
     }
 
-    logger.info({ count: missed.length }, "Retrying missed webhook notifications");
+    logger.info(
+      { count: missed.length },
+      "Retrying missed webhook notifications",
+    );
 
-    const backlogThreshold = Number(process.env.NOTIFICATION_BACKLOG_ALERT_THRESHOLD) || 20;
+    const backlogThreshold =
+      Number(process.env.NOTIFICATION_BACKLOG_ALERT_THRESHOLD) || 20;
     if (missed.length > backlogThreshold) {
       await AlertService.fire(
         "notification_backlog",

@@ -12,7 +12,7 @@ export interface ITransactionDocument extends Document {
   status: TransactionStatus;
   asset: string;
   blockNumber?: number;
-  notifiedAt: Date;
+  notifiedAt: Date | null;
   createdAt: Date;
 }
 
