@@ -9,16 +9,16 @@ export class NotificationService {
   public static async notifyStatusChange(
     tx: ITransactionDocument,
   ): Promise<void> {
-    // Reset before attempting - this is what makes retryMissedNotifications
-    // detect a dropped notification for THIS status transition, not just
-    // the document's very first one. Without this, a transaction that
-    // already notified successfully once (e.g. "detected") stays
-    // notifiedAt != null forever, even if a later transition's
-    // ("confirmed"/"completed") enqueue silently fails.
-    tx.notifiedAt = null;
-    await tx.save();
-    
     try {
+      // Reset before attempting - this is what makes retryMissedNotifications
+      // detect a dropped notification for THIS status transition, not just
+      // the document's very first one. Without this, a transaction that
+      // already notified successfully once (e.g. "detected") stays
+      // notifiedAt != null forever, even if a later transition's
+      // ("confirmed"/"completed") enqueue silently fails.
+      tx.notifiedAt = null;
+      await tx.save();
+
       await queueDepositWebhook({
         eventId: randomUUID(),
         userId: tx.userId,

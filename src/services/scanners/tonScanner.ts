@@ -271,7 +271,7 @@ export class TonScanner implements IBlockchainScanner {
       const tokenConfig = this.supportedTokens.get(sourceAddress);
       if (!tokenConfig) continue;
 
-      if (msg.destination === address && msg.value) {
+      if (msg.destination === address && Number(msg.value) > 0) {
         // The top-level in_msg comment is empty by construction for Jetton
         // transfer notifications - that emptiness is literally the signal
         // that routed us into this branch. The real user-supplied comment,
