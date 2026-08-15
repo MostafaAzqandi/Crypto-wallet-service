@@ -6,6 +6,7 @@ import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
+import { paginateSignaturesUntilCursor } from "./solanasignaturepaginator.js";
 
 const SIGNATURE_PAGE_LIMIT = 100;
 // Hard ceiling on pages per pass so a catastrophic backlog (e.g. an address
@@ -145,32 +146,13 @@ export class SolanaScanner implements IBlockchainScanner {
       `scanner:last_sig:solana:${address}`,
     );
 
-    const allSignatures: { signature: string }[] = [];
-    let before: string | undefined = undefined;
-    let reachedCursor = !lastSeenSig; // nothing to reach on a first-ever run
-
-    for (let page = 0; page < MAX_SIGNATURE_PAGES; page++) {
-      const options: any = { limit: SIGNATURE_PAGE_LIMIT };
-      if (before) options.before = before;
-      if (lastSeenSig) options.until = lastSeenSig;
-
-      const batch = await this.connection.getSignaturesForAddress(
-        pubkey,
-        options,
+    const { signatures: allSignatures, reachedCursor } =
+      await paginateSignaturesUntilCursor(
+        (options) => this.connection.getSignaturesForAddress(pubkey, options),
+        lastSeenSig,
+        SIGNATURE_PAGE_LIMIT,
+        MAX_SIGNATURE_PAGES,
       );
-      if (batch.length === 0) break;
-
-      allSignatures.push(...batch);
-
-      if (lastSeenSig && batch.some((s) => s.signature === lastSeenSig)) {
-        reachedCursor = true;
-        break;
-      }
-
-      if (batch.length < SIGNATURE_PAGE_LIMIT) break; // exhausted available history
-
-      before = batch[batch.length - 1].signature;
-    }
 
     if (lastSeenSig && !reachedCursor) {
       logger.warn(
