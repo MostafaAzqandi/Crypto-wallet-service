@@ -6,7 +6,7 @@ import { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { paginateSignaturesUntilCursor } from "./solanasignaturepaginator.js";
+import { paginateSignaturesUntilCursor } from "./solanaSignaturePaginator.js";
 
 const SIGNATURE_PAGE_LIMIT = 100;
 // Hard ceiling on pages per pass so a catastrophic backlog (e.g. an address
