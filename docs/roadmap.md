@@ -22,13 +22,13 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 ## Phase 2 — Complete the core product — ✅ Complete
 
 10. ~~Implement the sweeper~~ — done for all six chains, native and token assets.
-10a. ~~Automate sweeping~~ — done via `SweepDispatcher`/`SweepScheduler`.
+    10a. ~~Automate sweeping~~ — done via `SweepDispatcher`/`SweepScheduler`.
 11. ~~Add the read API~~ - done.
 12. ~~Add a webhook-replay endpoint~~ - done.
 13. ~~Normalize the deposit-address response shape~~ - done. `WalletService.getOrCreateAddress` now always returns `{ address: string, memo: string | null }` regardless of chain, instead of a bare `string` for five chains and `{ address, memo }` for TON specifically. `POST /api/v1/wallets/deposit-address` and `GET /api/v1/wallets/:userId` both surface `memo` as a stable field on every response (`null` for chains that don't use one), rather than TON alone getting a differently-shaped `address` field or `memo` being conditionally present/absent per row. See `api.md` for the updated contract.
 14. ~~Add an `AssetConfig` management surface~~ - done.
 15. ~~Send the "confirmed" notification as its own webhook event~~ — done.
-15a. ~~Document exchange-side guidance in `api.md`~~ — done.
+    15a. ~~Document exchange-side guidance in `api.md`~~ — done.
 16. ~~Reclaim orphaned `SolanaPool` rows~~ - done.
 
 ## Phase 3 — Security & operational hardening
@@ -42,13 +42,14 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 23. ~~Add graceful shutdown handling~~ - done.
 
 23a. **~~Fix confirmed findings from an external security/logic audit~~ — done.** A review pass surfaced eight candidate issues; two didn't reproduce against this codebase's actual control flow and were dropped after verification (`ConfirmationTracker` never re-checks a transaction once it leaves `status: "detected"`, so the claimed post-sweep "false failed" re-flagging on Bitcoin can't occur; `paginationQuerySchema` already coerces `page`/`limit` to numbers with defaults before the controller runs, so the claimed `NaN`-pagination path was already closed). The remaining six were confirmed and fixed in one change, docs updated in the same pass per this repo's convention — see `status.md` bugs #9–#14 for the full writeup. Summary:
-  - `AddressService.sanitizeExtendedPublicKey` was silently corrupting `zpub`/`ypub`/`vpub`/`upub` keys (wrong decode path, no real checksum recomputation) — now a correct Base58Check round-trip via `bs58`.
-  - `validateExchangeAccess` failed *open* (skipped the whitelist check entirely) when the client IP couldn't be determined, and never normalized IPv6-mapped IPv4 — now fails closed and normalizes via `ipaddr.js`.
-  - TON Jetton deposits were unconditionally skipped by a self-defeating guard (the memo was read from a field that's empty by construction exactly when the Jetton-detection branch is taken) — now sourced from the actual transfer message.
-  - `TronScanner` ingested `TransferContract`/`TriggerSmartContract` transactions without checking `tx.ret[0].contractRet`, so a reverted/out-of-energy transaction could still be credited as a deposit — now gated on `contractRet === "SUCCESS"`.
-  - `EvmScanner.checkNativeDeposit` trusted block inclusion for native transfers without checking the receipt status (token transfers were already unaffected, since they're driven off emitted `Transfer` events) — now verifies `receipt.status === 1`.
-  - `AssetConfig`'s EVM-lowercasing schema setter silently no-oped during `findOneAndUpdate`-style writes (setters see the query, not a document, in that path) — `upsertAssetConfig` now normalizes explicitly instead of relying on the setter.
-  - `SolanaScanner.processAccountSignatures` made a single `getSignaturesForAddress` call with `limit: 10`, permanently skipping anything past the 10th result if more transactions landed between polls — now pages backward with `before` until the stored cursor is reached (bounded by a page ceiling per pass). SPL token amount formatting also moved off `Number()`/`Math.pow` float division onto exact BigInt arithmetic, closing a precision-loss path for large raw amounts or high-decimal tokens.
+
+- `AddressService.sanitizeExtendedPublicKey` was silently corrupting `zpub`/`ypub`/`vpub`/`upub` keys (wrong decode path, no real checksum recomputation) — now a correct Base58Check round-trip via `bs58`.
+- `validateExchangeAccess` failed _open_ (skipped the whitelist check entirely) when the client IP couldn't be determined, and never normalized IPv6-mapped IPv4 — now fails closed and normalizes via `ipaddr.js`.
+- TON Jetton deposits were unconditionally skipped by a self-defeating guard (the memo was read from a field that's empty by construction exactly when the Jetton-detection branch is taken) — now sourced from the actual transfer message.
+- `TronScanner` ingested `TransferContract`/`TriggerSmartContract` transactions without checking `tx.ret[0].contractRet`, so a reverted/out-of-energy transaction could still be credited as a deposit — now gated on `contractRet === "SUCCESS"`.
+- `EvmScanner.checkNativeDeposit` trusted block inclusion for native transfers without checking the receipt status (token transfers were already unaffected, since they're driven off emitted `Transfer` events) — now verifies `receipt.status === 1`.
+- `AssetConfig`'s EVM-lowercasing schema setter silently no-oped during `findOneAndUpdate`-style writes (setters see the query, not a document, in that path) — `upsertAssetConfig` now normalizes explicitly instead of relying on the setter.
+- `SolanaScanner.processAccountSignatures` made a single `getSignaturesForAddress` call with `limit: 10`, permanently skipping anything past the 10th result if more transactions landed between polls — now pages backward with `before` until the stored cursor is reached (bounded by a page ceiling per pass). SPL token amount formatting also moved off `Number()`/`Math.pow` float division onto exact BigInt arithmetic, closing a precision-loss path for large raw amounts or high-decimal tokens.
 
 ## Phase 4 — Scale-out
 
@@ -59,7 +60,17 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 ## Phase 5 — Quality gates
 
 27. ~~Unit tests for `AddressService`~~ - done (core coverage). **Follow-up from this session's audit fixes:** add a regression test for `sanitizeExtendedPublicKey` specifically — feed it a real `zpub`/`vpub` test vector and assert the output is a valid `xpub`/`tpub` that `bip32.fromBase58()` accepts without throwing, and a second test asserting a corrupted/mistyped extended key is rejected with a clear error rather than silently deriving wrong addresses. This is exactly the class of bug (looks correct, subtly wrong checksum handling) that a test would have caught before it reached a live debugging session.
-28. **Test coverage beyond `AddressService` - still the biggest gap.** Priority order, updated after this session's audit fixes: (1) `DepositService.processDeposit`; (2) `NotificationService.notifyStatusChange`/`retryMissedNotifications`; (3) `SweepDispatcher`; (4) `ConfirmationTracker`'s confirmation-count and reorg re-verification logic; (5) **new, added this session** — `TronScanner.processTronTransaction`'s `contractRet` gate (mock a `REVERT`/`OUT_OF_ENERGY` transaction and assert it's skipped); (6) **new, added this session** — `TonScanner`'s Jetton memo extraction (mock an `out_msg` carrying both a real comment and an empty one, assert the former ingests and the latter is skipped with a warning, not silently for every case); (7) **new, added this session** — `SolanaScanner.processAccountSignatures`'s pagination loop (mock a batch larger than the page limit and assert the cursor eventually reaches a signature planted deep in a multi-page backlog); (8) the scanners themselves more broadly, acknowledged as the hardest to unit test well given they're built around live RPC polling loops.
+28. **Test coverage beyond `AddressService` - substantially expanded this session.** Status by area:
+    - ✅ `DepositService.processDeposit` — wallet-match gating, EVM-lowercase vs. TRON case-preservation, TON memo threading, `blockNumber` omission, duplicate-key idempotency.
+    - ✅ `NotificationService.notifyStatusChange` / `retryMissedNotifications` — including regression coverage for bug #15 above.
+    - ✅ `SweepDispatcher` — kill switch, `minSweepThreshold` gate (including the "no `AssetConfig` configured" fail-open behavior - flagged as a product question, not yet resolved either way), all six chain/asset routing branches, error handling.
+    - ✅ `SweepScheduler` — grouping/accumulation across multiple deposits per wallet+asset, independent handling of distinct groups in one pass, `sweep_backlog`/`seeding_gas_stuck` alert thresholds, gauge values, orphaned `SolanaPool` row reclaim.
+    - ⚠️ `ConfirmationTracker` — done for EVM (`checkEvmConfirmations`) and Bitcoin (`checkBitcoinConfirmations`): confirmation-depth math, reorg/receipt re-verification, event-mode sweep triggering. **Not yet covered: TRON, Solana, TON.**
+    - ✅ `TronScanner.processTronTransaction`'s `contractRet` gate — both `TransferContract` (native) and `TriggerSmartContract` (TRC20, the actual bug #12 scenario) branches.
+    - ✅ `TonScanner`'s Jetton memo extraction — including multi-`out_msg` `logIndex` assignment, the `envelopeMemo` fallback, and regression coverage for the zero-value bug (#16 above).
+    - ✅ `SolanaScanner`'s pagination logic — extracted into a standalone pure function, `src/services/scanners/solanaSignaturePaginator.ts` (`paginateSignaturesUntilCursor`), specifically so the cursor-walking algorithm itself could be unit tested without mocking a live/heavily-faked `Connection`. See `architecture.md`.
+    - ⚠️ `SweeperEngine` — done for `sweepTonDeposit` (pure bookkeeping path) and `sweepEthereumDeposit` (full eligibility-gate → balance/fee check → vault sign-request → signature-recovery-verify → broadcast chain, including bug #7 regression coverage and vault-rejection handling). **Not yet covered: `sweepBscDeposit`, `sweepTronDeposit`/`sweepTrc20Deposit`, `sweepErc20Deposit`, `sweepBitcoinDeposit`, `sweepSolanaDeposit`.**
+    - ❌ Still not covered at all: the scanners' live polling loops themselves (acknowledged as the hardest to unit test well), and any API/route/middleware-level integration tests (`walletController`, `transactionController`, `auth.ts`, `rateLimiter.ts`) - these exercise real HTTP request/response shape and are a different kind of test than the service-layer unit tests above.
 29. ~~Stand up CI~~ - done.
 30. Finalize `api.md` and `deployment.md` as the "complete API documentation and deployment instructions" deliverable required by the spec.
 

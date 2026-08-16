@@ -1,0 +1,371 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+// vi.mock() factories are hoisted above everything else in the file, so
+// any variable they reference must be declared via vi.hoisted() first.
+const { mockJsonRpcProvider, mockTransactionFrom } = vi.hoisted(() => ({
+  mockJsonRpcProvider: vi.fn(),
+  mockTransactionFrom: vi.fn(),
+}));
+vi.mock("ethers", () => ({
+  ethers: {
+    JsonRpcProvider: mockJsonRpcProvider,
+    Transaction: { from: mockTransactionFrom },
+    Contract: class {},
+    parseUnits: vi.fn((value: string) =>
+      BigInt(Math.round(parseFloat(value) * 1e9)),
+    ),
+  },
+}));
+vi.mock("tronweb", () => ({ TronWeb: class {} }));
+vi.mock("bitcoinjs-lib", () => ({
+  networks: { testnet: {} },
+  Psbt: class {
+    addInput() {}
+    addOutput() {}
+    toBase64() {
+      return "";
+    }
+  },
+  address: { toOutputScript: vi.fn() },
+}));
+vi.mock("@solana/web3.js", () => ({
+  Connection: class {},
+  PublicKey: class {
+    constructor(public value: string) {}
+  },
+  SystemProgram: { transfer: vi.fn() },
+  Transaction: class {
+    add() {
+      return this;
+    }
+    compileMessage() {
+      return { serialize: () => Buffer.from("") };
+    }
+    addSignature() {}
+    serialize() {
+      return Buffer.from("");
+    }
+  },
+}));
+
+vi.mock("../../src/models/Wallet.js", () => ({
+  Wallet: { findById: vi.fn() },
+}));
+vi.mock("../../src/models/Transaction.js", () => ({
+  Transaction: { find: vi.fn(), updateMany: vi.fn() },
+}));
+vi.mock("../../src/models/AssetConfig.js", () => ({
+  AssetConfig: { findOne: vi.fn() },
+}));
+vi.mock("../../src/services/notificationService.js", () => ({
+  NotificationService: { notifyStatusChange: vi.fn() },
+}));
+vi.mock("../../src/config/logger.js", () => ({
+  logger: {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+    fatal: vi.fn(),
+  },
+}));
+
+import { SweeperEngine } from "../../src/services/sweeperEngine.js";
+import { Wallet as WalletModel } from "../../src/models/Wallet.js";
+import { Transaction as TransactionModel } from "../../src/models/Transaction.js";
+import { NotificationService } from "../../src/services/notificationService.js";
+
+describe("SweeperEngine.sweepTonDeposit (no chain library involved - pure bookkeeping)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepTonDeposit("w1")).rejects.toThrow(
+      "Wallet not found",
+    );
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+    });
+    await expect(SweeperEngine.sweepTonDeposit("w1")).rejects.toThrow(
+      "sweepTonDeposit only handles TON wallets",
+    );
+  });
+
+  it("does nothing when there are no confirmed TON deposits", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "TON",
+      address: "EQabc",
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+
+    await SweeperEngine.sweepTonDeposit("w1");
+
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+    expect(NotificationService.notifyStatusChange).not.toHaveBeenCalled();
+  });
+
+  it("marks every eligible deposit 'completed' and notifies for each, with no on-chain transfer at all", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "TON",
+      address: "EQabc",
+    });
+    const deposits = [
+      { _id: "d1", status: "confirmed" },
+      { _id: "d2", status: "confirmed" },
+    ];
+    (TransactionModel.find as any).mockResolvedValueOnce(deposits);
+    (TransactionModel.updateMany as any).mockResolvedValueOnce(undefined);
+
+    await SweeperEngine.sweepTonDeposit("w1");
+
+    expect(TransactionModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: ["d1", "d2"] } },
+      { $set: { status: "completed" } },
+    );
+    expect(NotificationService.notifyStatusChange).toHaveBeenCalledTimes(2);
+    expect(deposits[0].status).toBe("completed");
+    expect(deposits[1].status).toBe("completed");
+  });
+});
+
+describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regression coverage)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.ETH_RPC_URL = "http://fake-eth-rpc";
+    process.env.HOT_WALLET_ADDRESS_ETHEREUM = "0xHOTWALLET";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.ETH_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_ETHEREUM;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepEthereumDeposit("w1")).rejects.toThrow(
+      "Wallet not found",
+    );
+  });
+
+  it("throws when the wallet is on a different chain than the method expects", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "BSC",
+      address: "0xabc",
+    });
+    await expect(SweeperEngine.sweepEthereumDeposit("w1")).rejects.toThrow(
+      /ETHEREUM.*called with a BSC wallet/,
+    );
+  });
+
+  it("never even constructs a provider - skips entirely - when there is no recorded 'confirmed' Transaction for this address (the exact bug #7 scenario: sweeping must never be driven by live balance alone)", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: "0xabc",
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([]); // nothing recorded as confirmed
+
+    await SweeperEngine.sweepEthereumDeposit("w1");
+
+    expect(mockJsonRpcProvider).not.toHaveBeenCalled();
+  });
+
+  it("skips when the on-chain balance is zero, even with an eligible recorded deposit", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: "0xabc",
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+    mockJsonRpcProvider.mockImplementation(function () {
+      return { getBalance: vi.fn().mockResolvedValue(0n) };
+    });
+
+    await SweeperEngine.sweepEthereumDeposit("w1");
+
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("skips (needs gas seeding) when the balance can't cover the estimated fee", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: "0xabc",
+      derivationIndex: 3,
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+    mockJsonRpcProvider.mockImplementation(function () {
+      return {
+        getBalance: vi.fn().mockResolvedValue(1000n), // dust - far below any realistic gas fee
+        getFeeData: vi
+          .fn()
+          .mockResolvedValue({
+            maxFeePerGas: 50_000_000_000n,
+            maxPriorityFeePerGas: 1_000_000_000n,
+          }),
+      };
+    });
+
+    await SweeperEngine.sweepEthereumDeposit("w1");
+
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("proceeds through signing/broadcast and marks deposits completed when balance comfortably covers the fee", async () => {
+    const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: WALLET_ADDRESS,
+      derivationIndex: 3,
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+    (TransactionModel.updateMany as any).mockResolvedValueOnce(undefined);
+
+    const mockBroadcastTransaction = vi
+      .fn()
+      .mockResolvedValue({ hash: "0xswept" });
+    mockJsonRpcProvider.mockImplementation(function () {
+      return {
+        getBalance: vi.fn().mockResolvedValue(10_000_000_000_000_000n), // 0.01 ETH - plenty
+        getFeeData: vi
+          .fn()
+          .mockResolvedValue({
+            maxFeePerGas: 50_000_000_000n,
+            maxPriorityFeePerGas: 1_000_000_000n,
+          }),
+        getTransactionCount: vi.fn().mockResolvedValue(5),
+        getNetwork: vi.fn().mockResolvedValue({ chainId: 11155111n }),
+        broadcastTransaction: mockBroadcastTransaction,
+      };
+    });
+
+    // ethers.Transaction.from is called twice in the real flow: once to
+    // build the unsigned tx (given an object -> needs .unsignedSerialized),
+    // once to parse the vault's returned signed tx string (given a string
+    // -> needs .from to recover the signer for the assertion check).
+    mockTransactionFrom.mockImplementation((arg: unknown) => {
+      if (typeof arg === "string") return { from: WALLET_ADDRESS };
+      return { unsignedSerialized: "0xUNSIGNED" };
+    });
+
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ signedTx: "0xSIGNED" }),
+    }) as any;
+
+    await SweeperEngine.sweepEthereumDeposit("w1");
+
+    // Vault request itself: URL, auth, and the exact unsigned payload sent for
+    // signing - the actual custody boundary, not just "a fetch happened".
+    expect(global.fetch).toHaveBeenCalledWith(
+      "http://fake-vault/sign-transaction",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer fake-secret",
+        }),
+        body: JSON.stringify({
+          blockchain: "ETHEREUM",
+          derivationIndex: 3,
+          unsignedTx: "0xUNSIGNED",
+        }),
+      }),
+    );
+
+    // sweepAmount math: 0.01 ETH balance minus (21000 gas * 50 gwei fee) = 0.00895 ETH.
+    // Capture what was actually handed to Transaction.from() for the unsigned tx.
+    const unsignedTxCall = mockTransactionFrom.mock.calls.find(
+      (call) => typeof call[0] === "object",
+    );
+    expect(unsignedTxCall![0]).toMatchObject({
+      to: "0xHOTWALLET",
+      value: 8_950_000_000_000_000n,
+      gasLimit: 21000n,
+    });
+
+    expect(mockBroadcastTransaction).toHaveBeenCalledWith("0xSIGNED");
+    expect(TransactionModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: ["d1"] } },
+      { $set: { status: "completed" } },
+    );
+    expect(NotificationService.notifyStatusChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws when the vault rejects the signing request", async () => {
+    const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: WALLET_ADDRESS,
+      derivationIndex: 3,
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+    mockJsonRpcProvider.mockImplementation(function () {
+      return {
+        getBalance: vi.fn().mockResolvedValue(10_000_000_000_000_000n),
+        getFeeData: vi
+          .fn()
+          .mockResolvedValue({
+            maxFeePerGas: 50_000_000_000n,
+            maxPriorityFeePerGas: 1_000_000_000n,
+          }),
+        getTransactionCount: vi.fn().mockResolvedValue(5),
+        getNetwork: vi.fn().mockResolvedValue({ chainId: 11155111n }),
+      };
+    });
+    mockTransactionFrom.mockReturnValue({ unsignedSerialized: "0xUNSIGNED" });
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 }) as any;
+
+    await expect(SweeperEngine.sweepEthereumDeposit("w1")).rejects.toThrow(
+      /Vault signing request failed: 503/,
+    );
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("throws a signature-mismatch error and does NOT broadcast if the vault's signed tx recovers to the wrong address", async () => {
+    const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
+    const WRONG_ADDRESS = "0xwrong000000000000000000000000000000wrong";
+    (WalletModel.findById as any).mockResolvedValueOnce({
+      blockchain: "ETHEREUM",
+      address: WALLET_ADDRESS,
+      derivationIndex: 3,
+    });
+    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+
+    const mockBroadcastTransaction = vi.fn();
+    mockJsonRpcProvider.mockImplementation(function () {
+      return {
+        getBalance: vi.fn().mockResolvedValue(10_000_000_000_000_000n),
+        getFeeData: vi
+          .fn()
+          .mockResolvedValue({
+            maxFeePerGas: 50_000_000_000n,
+            maxPriorityFeePerGas: 1_000_000_000n,
+          }),
+        getTransactionCount: vi.fn().mockResolvedValue(5),
+        getNetwork: vi.fn().mockResolvedValue({ chainId: 11155111n }),
+        broadcastTransaction: mockBroadcastTransaction,
+      };
+    });
+
+    mockTransactionFrom.mockImplementation((arg: unknown) => {
+      if (typeof arg === "string") return { from: WRONG_ADDRESS }; // <- signed by the wrong key
+      return { unsignedSerialized: "0xUNSIGNED" };
+    });
+
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ signedTx: "0xSIGNED" }),
+      }) as any;
+
+    await expect(SweeperEngine.sweepEthereumDeposit("w1")).rejects.toThrow(
+      /Signature mismatch/,
+    );
+    expect(mockBroadcastTransaction).not.toHaveBeenCalled();
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
