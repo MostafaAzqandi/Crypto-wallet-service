@@ -33,8 +33,16 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 
 ## Phase 3 — Security & operational hardening
 
-17. Centralize environment-variable validation at process startup.
-18. Move rate limiting to a shared (Redis-backed) store. — ✅ done.
+17. ~~Centralize environment-variable validation at process startup~~ — done. `src/config/env.ts`'s `validateEnvironment("api" | "worker")` runs first thing in each entrypoint, before `bootstrapInfrastructure()`. Validates presence/format only (no semantic checks like xpub-checksum validity - `AddressService.sanitizeExtendedPublicKey` already throws a clear runtime error for that) via two passes that always both run and get merged: a Zod field-level schema, plus a separate conditional-checks pass for cross-field requirements (Zod's `.superRefine()` doesn't run once base field-level errors exist, confirmed against this repo's Zod version - chaining would have meant only ever seeing one category of problem per restart). Collects every issue in one shot via `logger.fatal` before `process.exit(1)`, rather than failing on the first miss.
+
++    Process-specific schemas, not one shared schema: `apiServer.ts` and `scannerWorker.ts` genuinely need different variables (the API process never delivers a webhook itself, so `EXCHANGE_WEBHOOK_URL`/`WEBHOOK_SECRET` aren't required there; the worker never serves exchange-facing traffic, so `ALLOWED_EXCHANGE_IPS` isn't relevant to it). Per-chain xpub/master-address vars are conditionally required based on the same implicit "is this chain enabled" signal the code already uses (presence of that chain's `*_RPC_URL`) - no new `ENABLED_CHAINS` var introduced. Sweeper hot-wallet vars are further gated on `ENABLE_SWEEPERS === "true"`.
+
++    Found and fixed two real gaps along the way, both worth calling out since they'd have kept silently biting in production:
++    - **`REDIS_URL` and `REDIS_HOST`/`REDIS_PORT` are not interchangeable**, despite `deployment.md`'s previous phrasing suggesting they were. `config/redis.ts`'s shared client reads only `REDIS_URL` (silent localhost fallback); the BullMQ webhook queue/worker connection reads only `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD` (silent `127.0.0.1:6379` fallback). Setting one and not the other now fails validation - previously it would boot fine with BullMQ silently pointed at the wrong Redis instance.
++    - **`METRICS_ACCESS_TOKEN` was unvalidated entirely.** `validateMetricsAccess` already fails closed (500) without it, but that failure only ever surfaced the first time Prometheus tried to scrape - silently breaking both processes' `/metrics` endpoint with no boot-time signal. Now required in the shared core schema.
+
++    A NETWORK-style testnet/mainnet env var was considered and deliberately dropped - five of six chains already switch networks purely via which RPC URL is configured, no app code involved; Bitcoin mainnet support (the one chain still hardcoded to testnet in `AddressService`) isn't on the current roadmap, so introducing the abstraction now would be solving a problem that doesn't exist yet.
+18. ~~Move rate limiting to a shared (Redis-backed) store.~~ — done.
 19. Fix `trust proxy` configuration for the real deployment topology; switch the API-key comparison to constant-time. — API-key comparison is done; `trust proxy` value itself remains deliberately unset, pending known deployment topology (see `security.md`).
 20. Decide on and implement a secrets-management approach (KMS/Vault/SOPS) rather than bare environment variables in production.
 21. ~~Adopt structured logging with redaction rules~~ — done. ~~Consistent correlation IDs~~ — done.
@@ -53,7 +61,7 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 
 ## Phase 4 — Scale-out
 
-24. Split scanners out of the API process into independently deployable worker(s).
+24. ~~Split scanners out of the API process into independently deployable worker(s).~~ - done.
 25. Move Solana (and ideally TON) from fixed-interval per-address polling to a push/webhook-based ingestion model as user volume grows.
 26. Add RPC failover/circuit-breaking per chain.
 

@@ -49,6 +49,7 @@ Before this service handles real user funds in production, the following should 
 - [x] Constant-time API key comparison
 - [ ] `trust proxy` configured correctly for the actual deployment topology
 - [x] Rate limiting backed by a shared store (Redis)
+- [x] Startup environment-variable validation (`src/config/env.ts`) - see `roadmap.md` item 17
 - [ ] Secrets management decision made and implemented (not bare env vars in production)
 - [ ] Structured logging with redaction rules
 - [ ] Wallet uniqueness bug fixed and covered by a regression test

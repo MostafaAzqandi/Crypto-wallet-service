@@ -1,5 +1,7 @@
 import express, { Request, Response } from "express";
 import mongoose from "mongoose";
+import { validateEnvironment } from "./config/env.js";
+validateEnvironment("api");
 import { bootstrapInfrastructure } from "./bootstrap.js";
 import { redisClient } from "./config/redis.js";
 import { walletRouter } from "./routes/walletRoutes.js";

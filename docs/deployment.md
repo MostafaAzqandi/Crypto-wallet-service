@@ -32,15 +32,15 @@ npm start
 | `PORT` | No (defaults to `5000`) | HTTP port |
 | `NODE_ENV` | Yes | `development` bypasses the IP-whitelist check and enables verbose error output — **must** be set to something else in production |
 | `MONGO_URI` | Yes | MongoDB connection string |
-| `REDIS_URL` | Yes (or `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`, see below) | Redis connection string for the app's own client |
+| `REDIS_URL` | Yes | Redis connection string for the app's own shared client (rate limiter, address cache, cursor store). Independent of the BullMQ vars below - the app's client never reads `REDIS_HOST`/`REDIS_PORT`, and silently falls back to `localhost` if unset. |
 | `ENABLE_SCANNERS` | No | Set to `true` to start all six blockchain scanners on boot. Currently an all-or-nothing switch per process — see `architecture.md`/`roadmap.md` for the plan to decouple scanners from API replicas |
 
 ### Queue (BullMQ / Redis for the job queue specifically)
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `REDIS_HOST` | Yes | Redis host used by the BullMQ connection |
-| `REDIS_PORT` | Yes | Redis port used by the BullMQ connection |
+| `REDIS_HOST` | Yes | Redis host used by the BullMQ connection. Independent of `REDIS_URL` above - BullMQ never reads it, and silently falls back to `127.0.0.1:6379` if unset. |
+| `REDIS_PORT` | Yes | Redis port used by the BullMQ connection - see note above. |
 | `REDIS_PASSWORD` | If applicable | Redis auth |
 
 ### API security
