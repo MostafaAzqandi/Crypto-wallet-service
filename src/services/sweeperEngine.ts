@@ -188,7 +188,15 @@ export class SweeperEngine {
       "Sweep transaction broadcast",
     );
 
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.hash },
+      "Waiting for on-chain confirmation (ETH)",
+    );
     await broadcastResult.wait();
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.hash },
+      "On-chain confirmation received (ETH)",
+    );
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -310,7 +318,15 @@ export class SweeperEngine {
       "TRON sweep transaction broadcast",
     );
 
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "Waiting for on-chain confirmation (TRON)",
+    );
     await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "On-chain confirmation received (TRON)",
+    );
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -667,7 +683,15 @@ export class SweeperEngine {
       "Solana sweep transaction broadcast",
     );
 
+    logger.info(
+      { address: wallet.address, sweepTxHash: txHash },
+      "Waiting for on-chain confirmation (Solana)",
+    );
     await connection.confirmTransaction(txHash, "confirmed");
+    logger.info(
+      { address: wallet.address, sweepTxHash: txHash },
+      "On-chain confirmation received (Solana)",
+    );
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -858,7 +882,15 @@ export class SweeperEngine {
       "TRC20 sweep transaction broadcast",
     );
 
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "Waiting for on-chain confirmation (TRC20)",
+    );
     await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.txid },
+      "On-chain confirmation received (TRC20)",
+    );
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -920,7 +952,15 @@ export class SweeperEngine {
       "TRX seeding transaction broadcast",
     );
 
+    logger.info(
+      { depositAddress, sweepTxHash: broadcastResult.txid },
+      "Waiting for on-chain confirmation (TRX seeding)",
+    );
     await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    logger.info(
+      { depositAddress, sweepTxHash: broadcastResult.txid },
+      "On-chain confirmation received (TRX seeding)",
+    );
   }
 
   public static async sweepErc20Deposit(
@@ -1074,7 +1114,15 @@ export class SweeperEngine {
       },
       "Token sweep transaction broadcast",
     );
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.hash },
+      "Waiting for on-chain confirmation (ERC20)",
+    );
     await broadcastResult.wait();
+    logger.info(
+      { address: wallet.address, sweepTxHash: broadcastResult.hash },
+      "On-chain confirmation received (ERC20)",
+    );
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -1135,7 +1183,15 @@ export class SweeperEngine {
       { depositAddress, blockchain, seedTxHash: broadcastResult.hash },
       "Gas seeding transaction broadcast",
     );
+    logger.info(
+      { depositAddress, sweepTxHash: broadcastResult.hash },
+      "Waiting for on-chain confirmation (gas seeding)",
+    );
     await broadcastResult.wait(); // must confirm before the token transfer can use this gas
+    logger.info(
+      { depositAddress, sweepTxHash: broadcastResult.hash },
+      "On-chain confirmation received (gas seeding)",
+    );
   }
 
   private static async requestEvmVaultSignature(
