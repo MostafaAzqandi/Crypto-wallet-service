@@ -8,6 +8,27 @@
  * @solana/web3.js's Connection type, specifically so the pagination logic
  * itself - the actual thing bug #5 was about - can be unit tested without
  * needing a live (or heavily mocked) Solana RPC connection.
+ *
+ * IMPORTANT: this deliberately does NOT pass `until: lastSeenSignature` to
+ * fetchPage, even though that looks like the obvious thing to do. Two
+ * reasons:
+ *
+ * 1. `until` means "exclude this signature from the results, stop at it" -
+ *    but termination here is detected by finding lastSeenSignature IN a
+ *    returned batch (`batch.some(...)` below). Those two are contradictory:
+ *    with `until` set, the sentinel signature can never appear in what
+ *    comes back, so reachedCursor could never become true via the match
+ *    and every idle-address poll would misreport "did not reach cursor."
+ * 2. Several RPC providers silently ignore/drop `until` once `before` is
+ *    also present across repeated paginated calls, which turned this into
+ *    an unbounded walk through an address's entire history every single
+ *    poll - hitting maxPages on every address, every cycle, regardless of
+ *    whether anything new actually happened (observed in production: every
+ *    tracked address logging "did not reach cursor... pagesChecked: 50" on
+ *    every poll interval).
+ *
+ * `before`-driven pagination plus the manual signature match below is
+ * sufficient on its own and isn't subject to either problem.
  */
 
 export interface SignatureLike {
@@ -17,7 +38,6 @@ export interface SignatureLike {
 export type FetchSignaturesPage = (options: {
   limit: number;
   before?: string;
-  until?: string;
 }) => Promise<SignatureLike[]>;
 
 export interface SignaturePaginationResult {
@@ -36,24 +56,29 @@ export async function paginateSignaturesUntilCursor(
   let reachedCursor = !lastSeenSignature; // nothing to reach on a first-ever run
 
   for (let page = 0; page < maxPages; page++) {
-    const options: { limit: number; before?: string; until?: string } = {
+    const options: { limit: number; before?: string } = {
       limit: pageLimit,
     };
     if (before) options.before = before;
-    if (lastSeenSignature) options.until = lastSeenSignature;
 
     const batch = await fetchPage(options);
     if (batch.length === 0) break;
 
-    allSignatures.push(...batch);
-
-    if (
-      lastSeenSignature &&
-      batch.some((s) => s.signature === lastSeenSignature)
-    ) {
-      reachedCursor = true;
-      break;
+    if (lastSeenSignature) {
+      const cursorIndex = batch.findIndex(
+        (s) => s.signature === lastSeenSignature,
+      );
+      if (cursorIndex !== -1) {
+        // Only keep what's newer than the cursor - everything from
+        // cursorIndex onward (inclusive of the cursor itself) is already
+        // processed history, not new deposits.
+        allSignatures.push(...batch.slice(0, cursorIndex));
+        reachedCursor = true;
+        break;
+      }
     }
+
+    allSignatures.push(...batch);
 
     if (batch.length < pageLimit) break; // exhausted available history
 
