@@ -156,9 +156,20 @@ export class SweepScheduler {
     const allocatedRows = await SolanaPool.find({ isAllocated: true });
     if (allocatedRows.length === 0) return;
 
+    // Guard against a TOCTOU race: allocateSolanaFromPool claims a pool row
+    // (isAllocated = true) then creates the Wallet doc in a second step.
+    // Without this grace period, reclaimOrphanedSolanaPoolRows could see
+    // "allocated, no matching Wallet" and reset the row back to unallocated
+    // between those two steps — allowing a second user to claim the same
+    // deposit address.
+    const reclaimableCutoff = new Date(Date.now() - 60_000);
+
     let reclaimedCount = 0;
 
     for (const row of allocatedRows) {
+      // Rows allocated too recently are likely mid-assignment — skip them.
+      if (row.allocatedAt && row.allocatedAt > reclaimableCutoff) continue;
+
       const matchingWallet = await Wallet.findOne({
         blockchain: "SOLANA",
         address: row.address,
