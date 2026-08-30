@@ -1,5 +1,6 @@
-import mongoose, { Schema, Document } from "mongoose";
-import { Blockchain, TransactionStatus } from "../types/index.js";
+import type { Document } from "mongoose";
+import mongoose, { Schema } from "mongoose";
+import type { Blockchain, TransactionStatus } from "../types/index.js";
 
 export interface ITransactionDocument extends Document {
   txHash: string;

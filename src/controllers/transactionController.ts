@@ -1,4 +1,4 @@
-import { Request, Response } from "express";
+import type { Request, Response } from "express";
 import { Transaction } from "../models/Transaction.js";
 import { AppError } from "../utils/AppError.js";
 

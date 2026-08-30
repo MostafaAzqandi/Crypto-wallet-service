@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { AssetConfig } from "../models/AssetConfig.js";
-import { IAssetConfig } from "../types/index.js";
+import type { IAssetConfig } from "../types/index.js";
 import { logger } from "../config/logger.js";
 import dotenv from "dotenv";
 dotenv.config();

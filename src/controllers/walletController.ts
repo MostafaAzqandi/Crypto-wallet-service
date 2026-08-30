@@ -1,4 +1,4 @@
-import { Request, Response } from "express";
+import type { Request, Response } from "express";
 import { WalletService } from "../services/walletService.js";
 import { Wallet } from "../models/Wallet.js";
 

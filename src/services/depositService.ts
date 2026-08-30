@@ -1,7 +1,8 @@
 import { Wallet } from "../models/Wallet.js";
 import { Transaction } from "../models/Transaction.js";
 import { NotificationService } from "./notificationService.js";
-import { Blockchain, EVM_CHAINS } from "../types/index.js";
+import type { Blockchain} from "../types/index.js";
+import { EVM_CHAINS } from "../types/index.js";
 import { logger } from "../config/logger.js";
 import { depositsDetectedTotal } from "../config/metrics.js";
 

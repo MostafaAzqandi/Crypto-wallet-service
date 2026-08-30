@@ -1,5 +1,5 @@
 // scripts/generate-test-keys-btc.mjs
-import { Mnemonic, HDNodeWallet, randomBytes } from "ethers";
+import { Mnemonic, randomBytes } from "ethers";
 import { BIP32Factory } from "bip32";
 import * as ecc from "tiny-secp256k1";
 import * as bitcoin from "bitcoinjs-lib";

@@ -1,5 +1,7 @@
-import mongoose, { Schema, Document } from "mongoose";
-import { Blockchain, EVM_CHAINS } from "../types/index.js";
+import type { Document } from "mongoose";
+import mongoose, { Schema } from "mongoose";
+import type { Blockchain} from "../types/index.js";
+import { EVM_CHAINS } from "../types/index.js";
 
 export interface IWalletDocument extends Document {
   userId: string;

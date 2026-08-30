@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 dotenv.config();
-import express, { Request, Response } from "express";
+import type { Request, Response } from "express";
+import express from "express";
 import mongoose from "mongoose";
 import { validateEnvironment } from "./config/env.js";
 validateEnvironment("api");

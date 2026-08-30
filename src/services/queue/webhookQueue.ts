@@ -1,5 +1,5 @@
 import { Queue } from "bullmq";
-import { IWebhookPayload } from "../../types/index.js";
+import type { IWebhookPayload } from "../../types/index.js";
 
 const bullMqConnectionOptions = {
   host: process.env.REDIS_HOST || "127.0.0.1",

@@ -3,10 +3,11 @@ import { SolanaPool } from "../models/SolanaPool.js";
 import { Transaction } from "../models/Transaction.js";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { SweepDispatcher } from "./sweepDispatcher.js";
-import {
+import type {
   Blockchain,
-  BLOCKCHAIN_VALUES,
-  ISweepPayload,
+  ISweepPayload} from "../types/index.js";
+import {
+  BLOCKCHAIN_VALUES
 } from "../types/index.js";
 import { logger } from "../config/logger.js";
 import {

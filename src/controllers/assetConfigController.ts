@@ -1,8 +1,9 @@
 // src/controllers/assetConfigController.ts
-import { Request, Response } from "express";
+import type { Request, Response } from "express";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { logger } from "../config/logger.js";
-import { Blockchain, EVM_CHAINS } from "../types/index.js";
+import type { Blockchain} from "../types/index.js";
+import { EVM_CHAINS } from "../types/index.js";
 
 export async function upsertAssetConfig(
   req: Request,

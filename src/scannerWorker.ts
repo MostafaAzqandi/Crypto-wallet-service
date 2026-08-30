@@ -16,7 +16,7 @@ import { SolanaScanner } from "./services/scanners/solanaScanner.js";
 import { TonScanner } from "./services/scanners/tonScanner.js";
 import { BtcScanner } from "./services/scanners/btcScanner.js";
 import { TronScanner } from "./services/scanners/tronScanner.js";
-import { IBlockchainScanner } from "./types/index.js";
+import type { IBlockchainScanner } from "./types/index.js";
 import webhookWorker from "./services/queue/webhookWorker.js";
 import {
   metricsRegistry,

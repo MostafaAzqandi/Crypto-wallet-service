@@ -2,7 +2,7 @@ import { ethers } from "ethers";
 import { Connection } from "@solana/web3.js";
 import { TronWeb } from "tronweb";
 import { Wallet } from "../models/Wallet.js";
-import { ISweepPayload } from "../types/index.js";
+import type { ISweepPayload } from "../types/index.js";
 import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { NotificationService } from "./notificationService.js";
 import { SweepDispatcher } from "./sweepDispatcher.js";

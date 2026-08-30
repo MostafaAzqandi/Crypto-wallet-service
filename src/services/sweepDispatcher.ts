@@ -1,6 +1,6 @@
 import { SweeperEngine } from "./sweeperEngine.js";
 import { AssetConfig } from "../models/AssetConfig.js";
-import { ISweepPayload } from "../types/index.js";
+import type { ISweepPayload } from "../types/index.js";
 import { logger } from "../config/logger.js";
 import { sweepAttemptsTotal } from "../config/metrics.js";
 
@@ -38,23 +38,25 @@ export class SweepDispatcher {
 
       switch (blockchain) {
         case "ETHEREUM":
-          isNativeAsset
-            ? await SweeperEngine.sweepEthereumDeposit(walletId)
-            : await SweeperEngine.sweepErc20Deposit(
-                walletId,
-                "ETHEREUM",
-                asset,
-              );
+          if (isNativeAsset) {
+            await SweeperEngine.sweepEthereumDeposit(walletId);
+          } else {
+            await SweeperEngine.sweepErc20Deposit(walletId, "ETHEREUM", asset);
+          }
           break;
         case "BSC":
-          isNativeAsset
-            ? await SweeperEngine.sweepBscDeposit(walletId)
-            : await SweeperEngine.sweepErc20Deposit(walletId, "BSC", asset);
+          if (isNativeAsset) {
+            await SweeperEngine.sweepBscDeposit(walletId);
+          } else {
+            await SweeperEngine.sweepErc20Deposit(walletId, "BSC", asset);
+          }
           break;
         case "TRON":
-          isNativeAsset
-            ? await SweeperEngine.sweepTronDeposit(walletId)
-            : await SweeperEngine.sweepTrc20Deposit(walletId, asset);
+          if (isNativeAsset) {
+            await SweeperEngine.sweepTronDeposit(walletId);
+          } else {
+            await SweeperEngine.sweepTrc20Deposit(walletId, asset);
+          }
           break;
         case "BITCOIN":
           await SweeperEngine.sweepBitcoinDeposit(walletId);

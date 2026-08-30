@@ -2,7 +2,7 @@ import { Wallet } from "../models/Wallet.js";
 import { SolanaPool } from "../models/SolanaPool.js";
 import { AddressService } from "./addressService.js";
 import { redisClient } from "../config/redis.js";
-import { Blockchain } from "../types/index.js"; // Importing your centralized type!
+import type { Blockchain } from "../types/index.js"; // Importing your centralized type!
 import { AppError } from "../utils/AppError.js";
 import { logger } from "../config/logger.js";
 

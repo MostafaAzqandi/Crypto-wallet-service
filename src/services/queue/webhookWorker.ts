@@ -1,5 +1,6 @@
-import { Worker, Job } from "bullmq";
-import { IWebhookPayload } from "../../types/index.js";
+import type { Job } from "bullmq";
+import { Worker } from "bullmq";
+import type { IWebhookPayload } from "../../types/index.js";
 import crypto from "crypto";
 import { AppError } from "../../utils/AppError.js";
 import { logger } from "../../config/logger.js";

@@ -1,5 +1,7 @@
-import mongoose, { Schema, Document } from "mongoose";
-import { IAssetConfig, EVM_CHAINS, BLOCKCHAIN_VALUES} from "../types/index.js"; // wherever it's currently defined
+import type { Document } from "mongoose";
+import mongoose, { Schema } from "mongoose";
+import type { IAssetConfig} from "../types/index.js";
+import { EVM_CHAINS, BLOCKCHAIN_VALUES} from "../types/index.js"; // wherever it's currently defined
 
 export interface IAssetConfigDocument extends IAssetConfig, Document {}
 const AssetConfigSchema = new Schema<IAssetConfigDocument>({

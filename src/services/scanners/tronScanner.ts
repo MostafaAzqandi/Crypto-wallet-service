@@ -1,7 +1,7 @@
 import { redisClient } from "../../config/redis.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
-import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import type { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import crypto from "crypto";
 import bs58 from "bs58";
 import { logger } from "../../config/logger.js";

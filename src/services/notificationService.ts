@@ -1,7 +1,7 @@
 import { queueDepositWebhook } from "./queue/webhookQueue.js";
 import { randomUUID } from "crypto";
 import { logger } from "../config/logger.js";
-import { ITransactionDocument } from "../models/Transaction.js";
+import type { ITransactionDocument } from "../models/Transaction.js";
 import { webhookDeliveryTotal } from "../config/metrics.js";
 import { AlertService } from "./alertService.js";
 

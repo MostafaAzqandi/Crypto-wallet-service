@@ -2,7 +2,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { redisClient } from "../../config/redis.js";
 import { AssetConfig } from "../../models/AssetConfig.js";
 import { DepositService } from "../depositService.js";
-import { IBlockchainScanner, Blockchain } from "../../types/index.js";
+import type { IBlockchainScanner, Blockchain } from "../../types/index.js";
 import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";

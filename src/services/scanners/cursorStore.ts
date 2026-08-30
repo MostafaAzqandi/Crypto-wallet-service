@@ -1,5 +1,5 @@
 import { redisClient } from "../../config/redis.js";
-import { Blockchain } from "../../types/index.js";
+import type { Blockchain } from "../../types/index.js";
 
 export class CursorStore {
   private static keyFor(blockchain: Blockchain): string {
