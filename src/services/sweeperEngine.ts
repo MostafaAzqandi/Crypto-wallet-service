@@ -188,6 +188,8 @@ export class SweeperEngine {
       "Sweep transaction broadcast",
     );
 
+    await broadcastResult.wait();
+
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
@@ -307,6 +309,8 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.txid },
       "TRON sweep transaction broadcast",
     );
+
+    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -466,6 +470,8 @@ export class SweeperEngine {
       "BTC sweep transaction broadcast",
     );
 
+    await this.awaitBitcoinConfirmation(broadcastResult);
+
     // Scoped to exactly the deposits that authorized this sweep.
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -491,6 +497,34 @@ export class SweeperEngine {
     if (data.error)
       throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
     return data.result;
+  }
+
+  private static async awaitBitcoinConfirmation(
+    txid: string,
+  ): Promise<void> {
+    const maxAttempts = 60; // 10 minutes (60 * 10s)
+    const pollIntervalMs = 10_000;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const tx = await this.bitcoinRpcCall("gettransaction", [txid]);
+      if (tx.confirmations > 0) {
+        logger.info(
+          { txid, confirmations: tx.confirmations },
+          "BTC sweep transaction confirmed",
+        );
+        return;
+      }
+      logger.debug(
+        { txid, attempt, confirmations: tx.confirmations },
+        "BTC sweep tx not yet confirmed - waiting",
+      );
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
+
+    throw new AppError(
+      `BTC sweep tx ${txid} did not confirm within ${maxAttempts * pollIntervalMs / 1000}s`,
+      504,
+    );
   }
 
   public static async sweepTonDeposit(walletId: string): Promise<void> {
@@ -632,6 +666,8 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: txHash },
       "Solana sweep transaction broadcast",
     );
+
+    await connection.confirmTransaction(txHash, "confirmed");
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -822,6 +858,8 @@ export class SweeperEngine {
       "TRC20 sweep transaction broadcast",
     );
 
+    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
       { $set: { status: "completed" } },
@@ -881,6 +919,8 @@ export class SweeperEngine {
       { depositAddress, seedTxHash: broadcastResult.txid },
       "TRX seeding transaction broadcast",
     );
+
+    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
   }
 
   public static async sweepErc20Deposit(
