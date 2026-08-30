@@ -83,6 +83,7 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
     - ❌ Still not covered at all: the scanners' live polling loops themselves (acknowledged as the hardest to unit test well), and any API/route/middleware-level integration tests (`walletController`, `transactionController`, `auth.ts`, `rateLimiter.ts`) - these exercise real HTTP request/response shape and are a different kind of test than the service-layer unit tests above.
 29. ~~Stand up CI~~ - done.
 29a. ~~Add ESLint with typescript-eslint~~ — done. Flat config (`eslint.config.mjs`), rules: `consistent-type-imports` (error), `no-unused-vars` (error, `_`-prefixed allowed), `no-explicit-any` (warn), `no-console` (warn, off in tests). Scripts: `npm run lint`, `npm run lint:fix`. Note: `typescript-eslint` requires TS <6.1; project pinned to `typescript@6.0.3` until typescript-eslint adds TS7 support (tracking: typescript-eslint#10940).
+29b. **Upgrade TypeScript back to7.x** — blocked on `typescript-eslint` adding support for TS >=7.1 (see typescript-eslint#10940). Currently pinned to `typescript@6.0.3`. Check the tracking issue periodically; once a release supports7, upgrade and run `npm run lint` + `npx tsc --noEmit` to verify no regressions.
 30. Finalize `api.md` and `deployment.md` as the "complete API documentation and deployment instructions" deliverable required by the spec.
 
 ---
