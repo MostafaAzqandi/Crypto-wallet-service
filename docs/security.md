@@ -55,4 +55,4 @@ Before this service handles real user funds in production, the following should 
 - [ ] Wallet uniqueness bug fixed and covered by a regression test
 - [ ] Confirmation-depth tracking implemented (a deposit shouldn't be treated as final on first sight)
 - [ ] Sweeper implemented and its Vault integration specifically reviewed for key-custody boundaries
-- [ ] CI with lint/typecheck/test/secret-scan gating merges
+- [ ] CI with lint/typecheck/test/secret-scan gating merges (lint + typecheck + tests configured locally via `npm run lint`, `npx tsc --noEmit`, `npm test`; CI pipeline not yet stood up)
