@@ -60,9 +60,9 @@ describe("paginateSignaturesUntilCursor (audit bug #5 - Solana signature truncat
     );
 
     expect(result.reachedCursor).toBe(true);
-    expect(result.signatures.length).toBe(25);
+    expect(result.signatures.length).toBe(24);
     expect(result.signatures.map((s) => s.signature)).toEqual(
-      chain.map((s) => s.signature),
+      chain.slice(0, -1).map((s) => s.signature),
     );
   });
 

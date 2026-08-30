@@ -226,7 +226,7 @@ describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regressi
 
     const mockBroadcastTransaction = vi
       .fn()
-      .mockResolvedValue({ hash: "0xswept" });
+      .mockResolvedValue({ hash: "0xswept", wait: vi.fn().mockResolvedValue(undefined) });
     mockJsonRpcProvider.mockImplementation(function () {
       return {
         getBalance: vi.fn().mockResolvedValue(10_000_000_000_000_000n), // 0.01 ETH - plenty

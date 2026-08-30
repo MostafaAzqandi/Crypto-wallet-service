@@ -219,7 +219,7 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
       address: "SolAddr1",
       isAllocated: true,
       assignedToUser: "user1",
-      allocatedAt: new Date(),
+      allocatedAt: new Date(Date.now() - 120_000), // allocated 2 min ago — past grace period
       save: vi.fn().mockResolvedValue(undefined),
     };
     (SolanaPool.find as any).mockResolvedValueOnce([row]);
@@ -233,12 +233,29 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
     expect(row.save).toHaveBeenCalledTimes(1);
   });
 
+  it("skips a recently-allocated row (< 60s) even without a matching Wallet, to avoid the TOCTOU race with allocateSolanaFromPool", async () => {
+    const row = {
+      address: "SolAddr-new",
+      isAllocated: true,
+      assignedToUser: "user-new",
+      allocatedAt: new Date(Date.now() - 5_000), // allocated 5s ago — within grace period
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    (SolanaPool.find as any).mockResolvedValueOnce([row]);
+
+    await (scheduler as any).reclaimOrphanedSolanaPoolRows();
+
+    expect(row.isAllocated).toBe(true);
+    expect(row.save).not.toHaveBeenCalled();
+    expect(Wallet.findOne).not.toHaveBeenCalled();
+  });
+
   it("leaves an allocated pool row alone when a matching Wallet exists", async () => {
     const row = {
       address: "SolAddr2",
       isAllocated: true,
       assignedToUser: "user2",
-      allocatedAt: new Date(),
+      allocatedAt: new Date(Date.now() - 120_000), // past grace period, but Wallet exists
       save: vi.fn().mockResolvedValue(undefined),
     };
     (SolanaPool.find as any).mockResolvedValueOnce([row]);
