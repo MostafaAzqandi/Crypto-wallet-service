@@ -145,6 +145,21 @@ export class SweepScheduler {
       const wallet = await Wallet.findOne({ blockchain, address });
       if (!wallet) continue;
 
+      // Revert stuck seeding_gas deposits back to confirmed before dispatching.
+      // The sweeper engine only queries for { status: "confirmed" }, so without
+      // this revert, stuck deposits are silently ignored on every retry.
+      const stuckTxs = txs.filter((tx) => tx.status === "seeding_gas");
+      if (stuckTxs.length > 0) {
+        await Transaction.updateMany(
+          { _id: { $in: stuckTxs.map((tx) => tx._id) } },
+          { $set: { status: "confirmed" } },
+        );
+        logger.info(
+          { count: stuckTxs.length, address, blockchain, asset },
+          "Reverted stuck seeding_gas deposits back to confirmed for retry",
+        );
+      }
+
       await SweepDispatcher.sweep({
         wallet,
         blockchain,

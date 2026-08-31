@@ -5,7 +5,7 @@ vi.mock("../../src/models/SolanaPool.js", () => ({
   SolanaPool: { find: vi.fn() },
 }));
 vi.mock("../../src/models/Transaction.js", () => ({
-  Transaction: { find: vi.fn() },
+  Transaction: { find: vi.fn(), updateMany: vi.fn() },
 }));
 vi.mock("../../src/models/AssetConfig.js", () => ({
   AssetConfig: { findOne: vi.fn() },
@@ -204,6 +204,42 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
         asset: "ETH",
         wallet: expect.objectContaining({ address: "0xabc" }),
       }),
+    );
+  });
+
+  it("reverts stuck seeding_gas deposits back to confirmed before dispatching", async () => {
+    const stuckTx = makeTx({
+      _id: "stuck1",
+      status: "seeding_gas",
+      updatedAt: new Date(Date.now() - 60 * 60 * 1000),
+    });
+    const confirmedTx = makeTx({
+      _id: "conf1",
+      address: "0xdef",
+      status: "confirmed",
+    });
+    (Transaction.find as any).mockResolvedValueOnce([stuckTx, confirmedTx]);
+    (AssetConfig.findOne as any).mockResolvedValue({
+      minSweepThreshold: "0.5",
+    });
+    (Wallet.findOne as any).mockResolvedValueOnce({
+      _id: "w1",
+      blockchain: "ETHEREUM",
+      address: "0xabc",
+    });
+    (Wallet.findOne as any).mockResolvedValueOnce({
+      _id: "w2",
+      blockchain: "ETHEREUM",
+      address: "0xdef",
+    });
+    vi.spyOn(AlertService, "fire").mockResolvedValue();
+
+    await (scheduler as any).runSweepPass();
+
+    // The stuck tx should have been reverted to confirmed before sweep
+    expect(Transaction.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: ["stuck1"] } },
+      { $set: { status: "confirmed" } },
     );
   });
 });
