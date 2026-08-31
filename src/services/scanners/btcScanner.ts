@@ -7,7 +7,7 @@ import { AppError } from "../../utils/AppError.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { callWithResilience } from "../../config/rpcResilience.js";
+import { CircuitOpenError, circuitBreaker } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
@@ -76,61 +76,42 @@ export class BtcScanner implements IBlockchainScanner {
     return Promise.resolve();
   }
 
-  private async getRpcBlockCount(): Promise<number> {
-    return callWithResilience("BITCOIN", async () => {
+  private async btcRpcCall(method: string, params: any[]): Promise<any> {
+    if (!circuitBreaker.canExecute("BITCOIN")) {
+      throw new CircuitOpenError("BITCOIN");
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
       const res = await fetch(this.rpcUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "1.0",
-          id: "btcscanner",
-          method: "getblockcount",
-          params: [],
-        }),
+        body: JSON.stringify({ jsonrpc: "1.0", id: "btcscanner", method, params }),
+        signal: controller.signal,
       });
       const data: any = await res.json();
       if (data.error)
         throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+      circuitBreaker.recordSuccess("BITCOIN");
       return data.result;
-    }, { timeoutMs: 15_000 });
+    } catch (err) {
+      circuitBreaker.recordFailure("BITCOIN");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async getRpcBlockCount(): Promise<number> {
+    return this.btcRpcCall("getblockcount", []);
   }
 
   private async getRpcBlockHash(height: number): Promise<string> {
-    return callWithResilience("BITCOIN", async () => {
-      const res = await fetch(this.rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "1.0",
-          id: "btcscanner",
-          method: "getblockhash",
-          params: [height],
-        }),
-      });
-      const data: any = await res.json();
-      if (data.error)
-        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
-      return data.result;
-    }, { timeoutMs: 15_000 });
+    return this.btcRpcCall("getblockhash", [height]);
   }
 
   private async getRpcBlock(hash: string): Promise<any> {
-    return callWithResilience("BITCOIN", async () => {
-      const res = await fetch(this.rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "1.0",
-          id: "btcscanner",
-          method: "getblock",
-          params: [hash, 2],
-        }),
-      });
-      const data: any = await res.json();
-      if (data.error)
-        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
-      return data.result;
-    }, { timeoutMs: 15_000 });
+    return this.btcRpcCall("getblock", [hash, 2]);
   }
 
   private async loop(): Promise<void> {
@@ -171,6 +152,11 @@ export class BtcScanner implements IBlockchainScanner {
         this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
+        if (err instanceof CircuitOpenError) {
+          logger.warn({ chain: err.chain }, "Circuit breaker OPEN - skipping cycle");
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
+        }
         logger.error(
           { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
           "Scanner error processing block",

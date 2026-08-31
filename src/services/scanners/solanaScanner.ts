@@ -7,7 +7,7 @@ import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
 import { paginateSignaturesUntilCursor } from "./solanaSignaturePaginator.js";
-import { callWithResilience } from "../../config/rpcResilience.js";
+import { callWithResilience, CircuitOpenError } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
@@ -114,6 +114,11 @@ export class SolanaScanner implements IBlockchainScanner {
         scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
+        if (err instanceof CircuitOpenError) {
+          logger.warn({ chain: err.chain }, "Circuit breaker OPEN - skipping cycle");
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
+        }
         logger.error(
           { err, blockchain: "SOLANA" },
           "Scanner error processing block",

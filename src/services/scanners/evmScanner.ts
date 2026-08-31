@@ -8,7 +8,7 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { callWithResilience } from "../../config/rpcResilience.js";
+import { callWithResilience, CircuitOpenError } from "../../config/rpcResilience.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 const BASE_DELAY_MS = 2_000;
@@ -185,6 +185,11 @@ export class EvmScanner implements IBlockchainScanner {
         this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
+        if (err instanceof CircuitOpenError) {
+          logger.warn({ chain: err.chain }, "Circuit breaker OPEN - skipping cycle");
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
+        }
         logger.error(
           { err, blockchain: this.blockchain, blockNumber: this.currentBlock },
           "Scanner error processing block",

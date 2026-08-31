@@ -6,7 +6,7 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { callWithResilience } from "../../config/rpcResilience.js";
+import { CircuitOpenError, circuitBreaker } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
@@ -106,6 +106,11 @@ export class TonScanner implements IBlockchainScanner {
         scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
+        if (err instanceof CircuitOpenError) {
+          logger.warn({ chain: err.chain }, "Circuit breaker OPEN - skipping cycle");
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
+        }
         logger.error(
           { err, blockchain: "TON" },
           "Scanner error processing block",
@@ -147,16 +152,27 @@ export class TonScanner implements IBlockchainScanner {
         ...(paginationHash && { hash: paginationHash }),
       });
 
-      const response = await callWithResilience(
-        "TON",
-        () => fetch(
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      let response: Response;
+      try {
+        if (!circuitBreaker.canExecute("TON")) {
+          throw new CircuitOpenError("TON");
+        }
+        response = await fetch(
           `${this.tonApiUrl}/getTransactions?${params}`,
           {
             headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+            signal: controller.signal,
           },
-        ),
-        { timeoutMs: 15_000 },
-      );
+        );
+        circuitBreaker.recordSuccess("TON");
+      } catch (err) {
+        circuitBreaker.recordFailure("TON");
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
       const resData: any = await response.json();
 
       if (!resData.ok || !resData.result) {

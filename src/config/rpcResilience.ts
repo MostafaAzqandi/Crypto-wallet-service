@@ -2,6 +2,15 @@ import { AlertService } from "../services/alertService.js";
 import { rpcCircuitBreakerState } from "./metrics.js";
 import { logger } from "./logger.js";
 
+export class CircuitOpenError extends Error {
+  public readonly chain: string;
+  constructor(chain: string) {
+    super(`Circuit breaker is OPEN for ${chain} - RPC call blocked`);
+    this.name = "CircuitOpenError";
+    this.chain = chain;
+  }
+}
+
 export function parseRpcUrls(raw: string): string[] {
   return raw
     .split(",")
@@ -131,7 +140,7 @@ export async function callWithResilience<T>(
   opts?: { timeoutMs?: number },
 ): Promise<T> {
   if (!circuitBreaker.canExecute(chain)) {
-    throw new Error(`Circuit breaker is OPEN for ${chain} - RPC call blocked`);
+    throw new CircuitOpenError(chain);
   }
 
   const timeoutMs = opts?.timeoutMs ?? 10_000;
