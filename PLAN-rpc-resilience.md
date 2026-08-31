@@ -170,7 +170,11 @@ The codebase already wires `AlertService.fire`/`.resolve` into every scanner's e
 
 ## Rollout process
 
-Ship **one chain at a time, one commit per chain** (evmScanner+confirmationTracker+sweeperEngine's EVM paths as one unit, then BTC, then TRON, then Solana, then TON) rather than one large commit touching all five. This is not a style preference — it's what makes a future "this chain regressed, revert just this" a one-line `git revert` instead of an archaeology session, which is exactly the situation the last attempt's bundled commit (`319677b`, EVM FallbackProvider + an unrelated Solana pagination fix in the same commit) put this project in.
+Ship one commit per logical change:
+1. **Seeding fix** — `sweepScheduler.ts` reverts stuck `seeding_gas` → `confirmed` before dispatching sweep (standalone bug fix, unrelated to RPC resilience)
+2. **RPC resilience for all chains** — circuit breaker, timeout, exponential backoff across scanners, confirmation trackers, and sweeper engines
+
+This is not a style preference — it's what makes a future "this chain regressed, revert just this" a one-line `git revert` instead of an archaeology session, which is exactly the situation the last attempt's bundled commit (`319677b`, EVM FallbackProvider + an unrelated Solana pagination fix in the same commit) put this project in.
 
 ## Verification
 
