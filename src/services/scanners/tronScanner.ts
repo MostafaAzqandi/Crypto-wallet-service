@@ -8,6 +8,10 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
+import { callWithResilience } from "../../config/rpcResilience.js";
+
+const BASE_DELAY_MS = 2_000;
+const MAX_DELAY_MS = 60_000;
 
 export class TronScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TRON";
@@ -15,6 +19,7 @@ export class TronScanner implements IBlockchainScanner {
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
+  private errorCount: number = 0;
   private lastTokenSyncAt = 0;
   private readonly TOKEN_SYNC_INTERVAL_MS =
     Number(process.env.TOKEN_CONFIG_SYNC_INTERVAL_MS) || 5 * 60 * 1000; // 5 min default
@@ -97,12 +102,14 @@ export class TronScanner implements IBlockchainScanner {
   }
 
   private async getLatestBlockNumber(): Promise<number> {
-    const res = await fetch(`${this.rpcUrl}/wallet/getnowblock`);
-    const data: any = await res.json();
-    if (!data?.block_header?.raw_data?.number) {
-      throw new Error("Invalid block structure returned from TRON RPC");
-    }
-    return data.block_header.raw_data.number;
+    return callWithResilience("TRON", async () => {
+      const res = await fetch(`${this.rpcUrl}/wallet/getnowblock`);
+      const data: any = await res.json();
+      if (!data?.block_header?.raw_data?.number) {
+        throw new Error("Invalid block structure returned from TRON RPC");
+      }
+      return data.block_header.raw_data.number;
+    }, { timeoutMs: 10_000 });
   }
 
   private async loop(): Promise<void> {
@@ -169,6 +176,7 @@ export class TronScanner implements IBlockchainScanner {
         }
 
         this.hasError = false;
+        this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
         logger.error(
@@ -188,18 +196,23 @@ export class TronScanner implements IBlockchainScanner {
           },
         );
 
-        await new Promise((r) => setTimeout(r, 5000));
+        const delay = Math.min(BASE_DELAY_MS * 2 ** this.errorCount, MAX_DELAY_MS);
+        const jitter = delay * 0.1 * Math.random();
+        await new Promise((r) => setTimeout(r, delay + jitter));
+        this.errorCount++;
       }
     }
   }
 
   private async fetchBlock(blockNumber: number): Promise<any> {
-    const res = await fetch(`${this.rpcUrl}/wallet/getblockbynum`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ num: blockNumber }),
-    });
-    return res.json();
+    return callWithResilience("TRON", async () => {
+      const res = await fetch(`${this.rpcUrl}/wallet/getblockbynum`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ num: blockNumber }),
+      });
+      return res.json();
+    }, { timeoutMs: 10_000 });
   }
 
   private async processTronTransaction(

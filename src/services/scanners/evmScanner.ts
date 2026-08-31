@@ -8,15 +8,20 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
+import { callWithResilience } from "../../config/rpcResilience.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
+const BASE_DELAY_MS = 2_000;
+const MAX_DELAY_MS = 60_000;
 
 export class EvmScanner implements IBlockchainScanner {
   public blockchain: Blockchain;
   private provider: ethers.JsonRpcProvider;
+  private rpcUrls: string[];
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
+  private errorCount: number = 0;
   private lastTokenSyncAt = 0;
   private readonly TOKEN_SYNC_INTERVAL_MS =
     Number(process.env.TOKEN_CONFIG_SYNC_INTERVAL_MS) || 5 * 60 * 1000;
@@ -25,9 +30,10 @@ export class EvmScanner implements IBlockchainScanner {
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
-  constructor(rpcUrl: string, blockchain: "ETHEREUM" | "BSC") {
+  constructor(rpcUrl: string, blockchain: "ETHEREUM" | "BSC", rpcUrls?: string[]) {
     this.provider = new ethers.JsonRpcProvider(rpcUrl);
     this.blockchain = blockchain;
+    this.rpcUrls = rpcUrls ?? [rpcUrl];
   }
 
   public async start(): Promise<void> {
@@ -42,7 +48,11 @@ export class EvmScanner implements IBlockchainScanner {
 
       // Resume from a persisted cursor if one exists; otherwise start at the chain tip
       const savedCursor = await CursorStore.load(this.blockchain);
-      const latest = await this.provider.getBlockNumber();
+      const latest = await callWithResilience(
+        this.blockchain,
+        () => this.provider.getBlockNumber(),
+        { timeoutMs: 10_000 },
+      );
       this.currentBlock = savedCursor ?? latest;
       scannerLagBlocks.set(
         { blockchain: this.blockchain },
@@ -113,7 +123,11 @@ export class EvmScanner implements IBlockchainScanner {
           this.lastTokenSyncAt = Date.now();
         }
 
-        const latest = await this.provider.getBlockNumber();
+        const latest = await callWithResilience(
+          this.blockchain,
+          () => this.provider.getBlockNumber(),
+          { timeoutMs: 10_000 },
+        );
 
         if (this.currentBlock > latest) {
           await new Promise((r) => setTimeout(r, 2000));
@@ -132,7 +146,13 @@ export class EvmScanner implements IBlockchainScanner {
           (_, i) => this.currentBlock + i,
         );
         const blocks = await Promise.all(
-          blockNumbers.map((n) => this.provider.getBlock(n, true)),
+          blockNumbers.map((n) =>
+            callWithResilience(
+              this.blockchain,
+              () => this.provider.getBlock(n, true),
+              { timeoutMs: 10_000 },
+            ),
+          ),
         );
 
         for (const block of blocks) {
@@ -162,6 +182,7 @@ export class EvmScanner implements IBlockchainScanner {
           AlertService.resolve(`scanner_error_${this.blockchain}`);
         }
         this.hasError = false;
+        this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
         logger.error(
@@ -181,7 +202,10 @@ export class EvmScanner implements IBlockchainScanner {
           },
         );
 
-        await new Promise((r) => setTimeout(r, 5000));
+        const delay = Math.min(BASE_DELAY_MS * 2 ** this.errorCount, MAX_DELAY_MS);
+        const jitter = delay * 0.1 * Math.random();
+        await new Promise((r) => setTimeout(r, delay + jitter));
+        this.errorCount++;
       }
     }
   }
@@ -214,7 +238,11 @@ export class EvmScanner implements IBlockchainScanner {
     // (a deposit address that later has code deployed to it, unusual
     // client behavior, etc.) and keeps this path consistent with the
     // token-transfer path, which already only sees *emitted* events.
-    const receipt = await this.provider.getTransactionReceipt(tx.hash);
+    const receipt = await callWithResilience(
+      this.blockchain,
+      () => this.provider.getTransactionReceipt(tx.hash),
+      { timeoutMs: 5_000 },
+    );
     if (!receipt || receipt.status !== 1) {
       logger.warn(
         { txHash: tx.hash, blockchain: this.blockchain },
@@ -276,11 +304,16 @@ export class EvmScanner implements IBlockchainScanner {
     // TriggerSmartContract/transfer call never emits its Transfer event,
     // so this token-deposit path is already immune to the
     // included-but-reverted class of bug that affects native transfers.
-    const logs = await this.provider.getLogs({
-      fromBlock,
-      toBlock,
-      topics: [ERC20_TRANSFER_TOPIC],
-    });
+    const logs = await callWithResilience(
+      this.blockchain,
+      () =>
+        this.provider.getLogs({
+          fromBlock,
+          toBlock,
+          topics: [ERC20_TRANSFER_TOPIC],
+        }),
+      { timeoutMs: 10_000 },
+    );
 
     for (const log of logs) {
       if (!log.topics[1] || !log.topics[2]) continue;

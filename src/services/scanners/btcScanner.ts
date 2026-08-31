@@ -7,6 +7,10 @@ import { AppError } from "../../utils/AppError.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
+import { callWithResilience } from "../../config/rpcResilience.js";
+
+const BASE_DELAY_MS = 2_000;
+const MAX_DELAY_MS = 60_000;
 
 export class BtcScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "BITCOIN";
@@ -14,6 +18,7 @@ export class BtcScanner implements IBlockchainScanner {
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
+  private errorCount: number = 0;
 
   constructor(rpcUrl: string) {
     this.rpcUrl = rpcUrl;
@@ -72,50 +77,60 @@ export class BtcScanner implements IBlockchainScanner {
   }
 
   private async getRpcBlockCount(): Promise<number> {
-    const res = await fetch(this.rpcUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "1.0",
-        id: "btcscanner",
-        method: "getblockcount",
-        params: [],
-      }),
-    });
-    const data: any = await res.json();
-    if (data.error)
-      throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
-    return data.result;
+    return callWithResilience("BITCOIN", async () => {
+      const res = await fetch(this.rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "1.0",
+          id: "btcscanner",
+          method: "getblockcount",
+          params: [],
+        }),
+      });
+      const data: any = await res.json();
+      if (data.error)
+        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+      return data.result;
+    }, { timeoutMs: 15_000 });
   }
 
   private async getRpcBlockHash(height: number): Promise<string> {
-    const res = await fetch(this.rpcUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "1.0",
-        id: "btcscanner",
-        method: "getblockhash",
-        params: [height],
-      }),
-    });
-    const data: any = await res.json();
-    return data.result;
+    return callWithResilience("BITCOIN", async () => {
+      const res = await fetch(this.rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "1.0",
+          id: "btcscanner",
+          method: "getblockhash",
+          params: [height],
+        }),
+      });
+      const data: any = await res.json();
+      if (data.error)
+        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+      return data.result;
+    }, { timeoutMs: 15_000 });
   }
 
   private async getRpcBlock(hash: string): Promise<any> {
-    const res = await fetch(this.rpcUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "1.0",
-        id: "btcscanner",
-        method: "getblock",
-        params: [hash, 2], // 2 = Verbose transactions mode payload
-      }),
-    });
-    const data: any = await res.json();
-    return data.result;
+    return callWithResilience("BITCOIN", async () => {
+      const res = await fetch(this.rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "1.0",
+          id: "btcscanner",
+          method: "getblock",
+          params: [hash, 2],
+        }),
+      });
+      const data: any = await res.json();
+      if (data.error)
+        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+      return data.result;
+    }, { timeoutMs: 15_000 });
   }
 
   private async loop(): Promise<void> {
@@ -153,6 +168,7 @@ export class BtcScanner implements IBlockchainScanner {
         }
 
         this.hasError = false;
+        this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
       } catch (err) {
         logger.error(
@@ -172,7 +188,10 @@ export class BtcScanner implements IBlockchainScanner {
           },
         );
 
-        await new Promise((r) => setTimeout(r, 5000));
+        const delay = Math.min(BASE_DELAY_MS * 2 ** this.errorCount, MAX_DELAY_MS);
+        const jitter = delay * 0.1 * Math.random();
+        await new Promise((r) => setTimeout(r, delay + jitter));
+        this.errorCount++;
       }
     }
   }

@@ -40,6 +40,33 @@ interface EnvIssue {
 const REDIS_PORT_PATTERN = /^\d+$/;
 const MONGO_URI_PATTERN = /^mongodb(\+srv)?:\/\/.+/;
 
+function isValidUrl(str: string): boolean {
+  try {
+    new URL(str);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates a comma-separated list of RPC URLs. Each segment is trimmed
+ * and checked independently. Returns an error message if any segment is
+ * invalid, or null if all are valid (or the field is empty/optional).
+ */
+function validateUrlList(raw: string | undefined, fieldName: string): string | null {
+  if (!raw || raw.trim().length === 0) return null;
+  const segments = raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  if (segments.length === 0) return null;
+
+  for (let i = 0; i < segments.length; i++) {
+    if (!isValidUrl(segments[i])) {
+      return `${fieldName} segment ${i + 1} ("${segments[i]}") is not a valid URL`;
+    }
+  }
+  return null;
+}
+
 /**
  * Field-level checks only: presence and format. No cross-field logic here
  * - that lives in `runConditionalChecks` below, deliberately kept separate
@@ -110,11 +137,11 @@ const workerFieldSchema = coreFieldSchema.extend({
     .url("VAULT_SERVICE_URL must be a valid URL")
     .optional(),
 
-  ETH_RPC_URL: z.string().url("ETH_RPC_URL must be a valid URL").optional(),
+  ETH_RPC_URL: z.string().optional(),
   ETHEREUM_XPUB: z.string().min(1).optional(),
   HOT_WALLET_ADDRESS_ETHEREUM: z.string().min(1).optional(),
 
-  BSC_RPC_URL: z.string().url("BSC_RPC_URL must be a valid URL").optional(),
+  BSC_RPC_URL: z.string().optional(),
   BSC_XPUB: z.string().min(1).optional(),
   HOT_WALLET_ADDRESS_BSC: z.string().min(1).optional(),
 
@@ -178,6 +205,23 @@ function runConditionalChecks(
 
   if (processKind !== "worker") {
     return issues;
+  }
+
+  // RPC URL list validation — each comma-separated segment must be a valid URL.
+  // This catches malformed URLs at boot instead of deferring to first use.
+  const rpcUrlFields = [
+    { env: env.ETH_RPC_URL, name: "ETH_RPC_URL" },
+    { env: env.BSC_RPC_URL, name: "BSC_RPC_URL" },
+    { env: env.TRON_RPC_URL, name: "TRON_RPC_URL" },
+    { env: env.BTC_RPC_URL, name: "BTC_RPC_URL" },
+    { env: env.SOLANA_RPC_URL, name: "SOLANA_RPC_URL" },
+    { env: env.TON_RPC_URL, name: "TON_RPC_URL" },
+  ];
+  for (const { env: urlRaw, name } of rpcUrlFields) {
+    const err = validateUrlList(urlRaw, name);
+    if (err) {
+      issues.push({ path: name, message: err });
+    }
   }
 
   // Per-chain xpub/master-address pairing - a scanner is only ever

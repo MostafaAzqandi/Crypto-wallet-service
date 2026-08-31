@@ -13,6 +13,7 @@ import { Transaction as TransactionModel } from "../models/Transaction.js";
 import { logger } from "../config/logger.js";
 import { AppError } from "../utils/AppError.js";
 import { AssetConfig } from "../models/AssetConfig.js";
+import { callWithResilience } from "../config/rpcResilience.js";
 
 const ERC20_ABI = [
   "function transfer(address to, uint256 amount) returns (bool)",
@@ -80,7 +81,11 @@ export class SweeperEngine {
       throw new AppError(`${hotWalletEnvVar} is not configured`, 500);
 
     const provider = new ethers.JsonRpcProvider(rpcUrl);
-    const balance = await provider.getBalance(wallet.address);
+    const balance = await callWithResilience(
+      blockchain,
+      () => provider.getBalance(wallet.address),
+      { timeoutMs: 10_000 },
+    );
 
     if (balance === 0n) {
       logger.info(
@@ -90,7 +95,11 @@ export class SweeperEngine {
       return;
     }
 
-    const feeData = await provider.getFeeData();
+    const feeData = await callWithResilience(
+      blockchain,
+      () => provider.getFeeData(),
+      { timeoutMs: 10_000 },
+    );
     const gasLimit = 21000n;
     const maxFeePerGas = feeData.maxFeePerGas ?? ethers.parseUnits("5", "gwei");
     const maxPriorityFeePerGas =
@@ -111,8 +120,16 @@ export class SweeperEngine {
     }
 
     const sweepAmount = balance - estimatedFee;
-    const nonce = await provider.getTransactionCount(wallet.address, "pending");
-    const network = await provider.getNetwork();
+    const nonce = await callWithResilience(
+      blockchain,
+      () => provider.getTransactionCount(wallet.address, "pending"),
+      { timeoutMs: 10_000 },
+    );
+    const network = await callWithResilience(
+      blockchain,
+      () => provider.getNetwork(),
+      { timeoutMs: 10_000 },
+    );
 
     const unsignedTx = ethers.Transaction.from({
       to: hotWalletAddress,
@@ -177,7 +194,11 @@ export class SweeperEngine {
       );
     }
 
-    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    const broadcastResult = await callWithResilience(
+      blockchain,
+      () => provider.broadcastTransaction(signedTx),
+      { timeoutMs: 10_000 },
+    );
 
     logger.info(
       {
@@ -192,7 +213,15 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (ETH)",
     );
-    await broadcastResult.wait();
+    await Promise.race([
+      broadcastResult.wait(),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
+          10_000,
+        ),
+      ),
+    ]);
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ETH)",
@@ -236,7 +265,7 @@ export class SweeperEngine {
 
     const tronWeb = new TronWeb({ fullHost: process.env.TRON_RPC_URL });
 
-    const balanceSun = await tronWeb.trx.getBalance(wallet.address);
+    const balanceSun = await callWithResilience("TRON", () => tronWeb.trx.getBalance(wallet.address), { timeoutMs: 15_000 });
     if (balanceSun === 0) {
       logger.info(
         { address: wallet.address },
@@ -262,10 +291,10 @@ export class SweeperEngine {
 
     // Build the unsigned transaction via TRON's own RPC - there's no
     // client-side tx-building library the way ethers builds EVM txs.
-    const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
-      hotWalletAddress,
-      sweepAmountSun,
-      wallet.address,
+    const unsignedTx = await callWithResilience(
+      "TRON",
+      () => tronWeb.transactionBuilder.sendTrx(hotWalletAddress, sweepAmountSun, wallet.address),
+      { timeoutMs: 15_000 },
     );
 
     logger.info(
@@ -304,7 +333,7 @@ export class SweeperEngine {
     const parsedSignedTx = JSON.parse(signedTx);
 
     const broadcastResult =
-      await tronWeb.trx.sendRawTransaction(parsedSignedTx);
+      await callWithResilience("TRON", () => tronWeb.trx.sendRawTransaction(parsedSignedTx), { timeoutMs: 15_000 });
 
     if (!broadcastResult.result) {
       throw new AppError(
@@ -322,7 +351,13 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.txid },
       "Waiting for on-chain confirmation (TRON)",
     );
-    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    // TronWeb's getConfirmedTransaction has no built-in timeout and can hang
+    // indefinitely if the RPC node stops responding. callWithResilience wraps
+    // it with a 15s timeout via Promise.race. Note: this does NOT cancel the
+    // underlying HTTP request (TronWeb doesn't accept AbortSignal), but it
+    // unblocks the sweeper loop — the orphaned request will eventually time
+    // out or complete in the background.
+    await callWithResilience("TRON", () => tronWeb.trx.getConfirmedTransaction(broadcastResult.txid), { timeoutMs: 15_000 });
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.txid },
       "On-chain confirmation received (TRON)",
@@ -504,15 +539,17 @@ export class SweeperEngine {
     method: string,
     params: unknown[],
   ): Promise<any> {
-    const res = await fetch(process.env.BTC_RPC_URL!, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: "sweeper", method, params }),
-    });
-    const data: any = await res.json();
-    if (data.error)
-      throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
-    return data.result;
+    return callWithResilience("BITCOIN", async () => {
+      const res = await fetch(process.env.BTC_RPC_URL!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "sweeper", method, params }),
+      });
+      const data: any = await res.json();
+      if (data.error)
+        throw new AppError(`BTC RPC error: ${JSON.stringify(data.error)}`, 400);
+      return data.result;
+    }, { timeoutMs: 15_000 });
   }
 
   private static async awaitBitcoinConfirmation(
@@ -620,7 +657,11 @@ export class SweeperEngine {
     const depositPubkey = new PublicKey(wallet.address);
     const hotWalletPubkey = new PublicKey(hotWalletAddress);
 
-    const balanceLamports = await connection.getBalance(depositPubkey);
+    const balanceLamports = await callWithResilience(
+      "SOLANA",
+      () => connection.getBalance(depositPubkey),
+      { timeoutMs: 20_000 },
+    );
     if (balanceLamports === 0) {
       logger.info(
         { address: wallet.address },
@@ -633,7 +674,11 @@ export class SweeperEngine {
     // the deposit address only authorizes the transfer of its own balance.
     // Sweep the full balance; rent-exemption isn't a concern here since a
     // plain system account is allowed to go to exactly 0.
-    const { blockhash } = await connection.getLatestBlockhash();
+    const { blockhash } = await callWithResilience(
+      "SOLANA",
+      () => connection.getLatestBlockhash(),
+      { timeoutMs: 20_000 },
+    );
     const transaction = new SolanaTransaction({
       feePayer: hotWalletPubkey,
       recentBlockhash: blockhash,
@@ -676,7 +721,11 @@ export class SweeperEngine {
     );
 
     const rawTx = transaction.serialize();
-    const txHash = await connection.sendRawTransaction(rawTx);
+    const txHash = await callWithResilience(
+      "SOLANA",
+      () => connection.sendRawTransaction(rawTx),
+      { timeoutMs: 20_000 },
+    );
 
     logger.info(
       { address: wallet.address, sweepTxHash: txHash },
@@ -687,7 +736,11 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: txHash },
       "Waiting for on-chain confirmation (Solana)",
     );
-    await connection.confirmTransaction(txHash, "confirmed");
+    await callWithResilience(
+      "SOLANA",
+      () => connection.confirmTransaction(txHash, "confirmed"),
+      { timeoutMs: 20_000 },
+    );
     logger.info(
       { address: wallet.address, sweepTxHash: txHash },
       "On-chain confirmation received (Solana)",
@@ -774,13 +827,16 @@ export class SweeperEngine {
       throw new AppError("HOT_WALLET_ADDRESS_TRON is not configured", 500);
 
     const tronWeb = new TronWeb({ fullHost: process.env.TRON_RPC_URL });
-    const contract = await tronWeb.contract().at(tokenConfig.contractAddress);
-    // const tokenBalance: bigint = await contract
-    //   .balanceOf(wallet.address)
-    //   .call();
-    const tokenBalance: bigint = await contract.balanceOf(wallet.address).call({
-      from: wallet.address,
-    });
+    const contract = await callWithResilience(
+      "TRON",
+      () => tronWeb.contract().at(tokenConfig.contractAddress!),
+      { timeoutMs: 15_000 },
+    );
+    const tokenBalance: bigint = await callWithResilience(
+      "TRON",
+      () => contract.balanceOf(wallet.address).call({ from: wallet.address }),
+      { timeoutMs: 15_000 },
+    );
     if (tokenBalance === 0n) {
       logger.info(
         { address: wallet.address, tokenSymbol },
@@ -796,7 +852,7 @@ export class SweeperEngine {
     // whenever the account has none, rather than modeling exact energy
     // cost precisely.
     const energyBufferSun = 15_000_000; // ~15 TRX, comfortably covers one TRC20 transfer burned as bandwidth/energy fallback
-    const trxBalance = await tronWeb.trx.getBalance(wallet.address);
+    const trxBalance = await callWithResilience("TRON", () => tronWeb.trx.getBalance(wallet.address), { timeoutMs: 15_000 });
 
     if (trxBalance < energyBufferSun) {
       await TransactionModel.updateMany(
@@ -823,15 +879,19 @@ export class SweeperEngine {
       );
     }
 
-    const unsignedTx = await tronWeb.transactionBuilder.triggerSmartContract(
-      tokenConfig.contractAddress,
-      "transfer(address,uint256)",
-      {},
-      [
-        { type: "address", value: hotWalletAddress },
-        { type: "uint256", value: tokenBalance.toString() },
-      ],
-      wallet.address,
+    const unsignedTx = await callWithResilience(
+      "TRON",
+      () => tronWeb.transactionBuilder.triggerSmartContract(
+        tokenConfig.contractAddress!,
+        "transfer(address,uint256)",
+        {},
+        [
+          { type: "address", value: hotWalletAddress },
+          { type: "uint256", value: tokenBalance.toString() },
+        ],
+        wallet.address,
+      ),
+      { timeoutMs: 15_000 },
     );
 
     logger.info(
@@ -869,7 +929,7 @@ export class SweeperEngine {
     const parsedSignedTx = JSON.parse(signedTx);
 
     const broadcastResult =
-      await tronWeb.trx.sendRawTransaction(parsedSignedTx);
+      await callWithResilience("TRON", () => tronWeb.trx.sendRawTransaction(parsedSignedTx), { timeoutMs: 15_000 });
     if (!broadcastResult.result) {
       throw new AppError(
         `TRC20 broadcast failed: ${JSON.stringify(broadcastResult)}`,
@@ -886,7 +946,7 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.txid },
       "Waiting for on-chain confirmation (TRC20)",
     );
-    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    await callWithResilience("TRON", () => tronWeb.trx.getConfirmedTransaction(broadcastResult.txid), { timeoutMs: 15_000 });
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.txid },
       "On-chain confirmation received (TRC20)",
@@ -909,10 +969,10 @@ export class SweeperEngine {
     tronWeb: InstanceType<typeof TronWeb>,
     hotWalletAddress: string,
   ): Promise<void> {
-    const unsignedTx = await tronWeb.transactionBuilder.sendTrx(
-      depositAddress,
-      amountSun,
-      hotWalletAddress,
+    const unsignedTx = await callWithResilience(
+      "TRON",
+      () => tronWeb.transactionBuilder.sendTrx(depositAddress, amountSun, hotWalletAddress),
+      { timeoutMs: 15_000 },
     );
 
     const response = await fetch(
@@ -938,8 +998,10 @@ export class SweeperEngine {
       );
     const { signedTx } = (await response.json()) as { signedTx: string };
 
-    const broadcastResult = await tronWeb.trx.sendRawTransaction(
-      JSON.parse(signedTx),
+    const broadcastResult = await callWithResilience(
+      "TRON",
+      () => tronWeb.trx.sendRawTransaction(JSON.parse(signedTx)),
+      { timeoutMs: 15_000 },
     );
     if (!broadcastResult.result) {
       throw new AppError(
@@ -956,7 +1018,7 @@ export class SweeperEngine {
       { depositAddress, sweepTxHash: broadcastResult.txid },
       "Waiting for on-chain confirmation (TRX seeding)",
     );
-    await tronWeb.trx.getConfirmedTransaction(broadcastResult.txid);
+    await callWithResilience("TRON", () => tronWeb.trx.getConfirmedTransaction(broadcastResult.txid), { timeoutMs: 15_000 });
     logger.info(
       { depositAddress, sweepTxHash: broadcastResult.txid },
       "On-chain confirmation received (TRX seeding)",
@@ -1018,7 +1080,11 @@ export class SweeperEngine {
       provider,
     );
 
-    const tokenBalance: bigint = await tokenContract.balanceOf(wallet.address);
+    const tokenBalance: bigint = await callWithResilience(
+      blockchain,
+      () => tokenContract.balanceOf(wallet.address),
+      { timeoutMs: 10_000 },
+    );
     if (tokenBalance === 0n) {
       logger.info(
         { address: wallet.address, tokenSymbol },
@@ -1027,7 +1093,11 @@ export class SweeperEngine {
       return;
     }
 
-    const feeData = await provider.getFeeData();
+    const feeData = await callWithResilience(
+      blockchain,
+      () => provider.getFeeData(),
+      { timeoutMs: 10_000 },
+    );
     const maxFeePerGas =
       feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
     const maxPriorityFeePerGas =
@@ -1037,7 +1107,11 @@ export class SweeperEngine {
       : 65000n;
     const requiredNativeForGas = transferGasLimit * maxFeePerGas;
 
-    const nativeBalance = await provider.getBalance(wallet.address);
+    const nativeBalance = await callWithResilience(
+      blockchain,
+      () => provider.getBalance(wallet.address),
+      { timeoutMs: 10_000 },
+    );
     if (nativeBalance < requiredNativeForGas) {
       await TransactionModel.updateMany(
         { _id: { $in: eligibleDeposits.map((d) => d._id) } },
@@ -1068,8 +1142,16 @@ export class SweeperEngine {
         { $set: { status: "confirmed" } },
       );
     }
-    const nonce = await provider.getTransactionCount(wallet.address, "pending");
-    const network = await provider.getNetwork();
+    const nonce = await callWithResilience(
+      blockchain,
+      () => provider.getTransactionCount(wallet.address, "pending"),
+      { timeoutMs: 10_000 },
+    );
+    const network = await callWithResilience(
+      blockchain,
+      () => provider.getNetwork(),
+      { timeoutMs: 10_000 },
+    );
     const transferData = tokenContract.interface.encodeFunctionData(
       "transfer",
       [hotWalletAddress, tokenBalance],
@@ -1105,7 +1187,11 @@ export class SweeperEngine {
     );
     this.assertEvmSignerMatches(signedTx, wallet.address);
 
-    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    const broadcastResult = await callWithResilience(
+      blockchain,
+      () => provider.broadcastTransaction(signedTx),
+      { timeoutMs: 10_000 },
+    );
     logger.info(
       {
         address: wallet.address,
@@ -1118,7 +1204,15 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (ERC20)",
     );
-    await broadcastResult.wait();
+    await Promise.race([
+      broadcastResult.wait(),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
+          10_000,
+        ),
+      ),
+    ]);
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ERC20)",
@@ -1147,18 +1241,27 @@ export class SweeperEngine {
     provider: ethers.JsonRpcProvider,
     hotWalletAddress: string,
   ): Promise<void> {
-    const feeData = await provider.getFeeData();
+    const feeData = await callWithResilience(
+      blockchain,
+      () => provider.getFeeData(),
+      { timeoutMs: 10_000 },
+    );
     const gasLimit = 21000n;
     const maxFeePerGas =
       feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
     const maxPriorityFeePerGas =
       feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
 
-    const nonce = await provider.getTransactionCount(
-      hotWalletAddress,
-      "pending",
+    const nonce = await callWithResilience(
+      blockchain,
+      () => provider.getTransactionCount(hotWalletAddress, "pending"),
+      { timeoutMs: 10_000 },
     );
-    const network = await provider.getNetwork();
+    const network = await callWithResilience(
+      blockchain,
+      () => provider.getNetwork(),
+      { timeoutMs: 10_000 },
+    );
 
     const unsignedTx = ethers.Transaction.from({
       to: depositAddress,
@@ -1178,7 +1281,11 @@ export class SweeperEngine {
     );
     this.assertEvmSignerMatches(signedTx, hotWalletAddress);
 
-    const broadcastResult = await provider.broadcastTransaction(signedTx);
+    const broadcastResult = await callWithResilience(
+      blockchain,
+      () => provider.broadcastTransaction(signedTx),
+      { timeoutMs: 10_000 },
+    );
     logger.info(
       { depositAddress, blockchain, seedTxHash: broadcastResult.hash },
       "Gas seeding transaction broadcast",
@@ -1187,7 +1294,15 @@ export class SweeperEngine {
       { depositAddress, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (gas seeding)",
     );
-    await broadcastResult.wait(); // must confirm before the token transfer can use this gas
+    await Promise.race([
+      broadcastResult.wait(),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
+          10_000,
+        ),
+      ),
+    ]);
     logger.info(
       { depositAddress, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (gas seeding)",

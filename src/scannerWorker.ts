@@ -25,6 +25,7 @@ import {
 } from "./config/metrics.js";
 import { validateMetricsAccess } from "./middlewares/validateMetricsAccess.js";
 import { globalErrorHandler } from "./middlewares/errorHandler.js";
+import { parseRpcUrls } from "./config/rpcResilience.js";
 
 const confirmationTracker = new ConfirmationTracker();
 let sweepScheduler: SweepScheduler | null = null;
@@ -148,22 +149,27 @@ const startWorker = async (): Promise<void> => {
       scanners = [];
 
       if (process.env.ETH_RPC_URL) {
-        scanners.push(new EvmScanner(process.env.ETH_RPC_URL, "ETHEREUM"));
+        const urls = parseRpcUrls(process.env.ETH_RPC_URL);
+        scanners.push(new EvmScanner(urls[0], "ETHEREUM", urls));
       }
       if (process.env.BSC_RPC_URL) {
-        scanners.push(new EvmScanner(process.env.BSC_RPC_URL, "BSC"));
+        const urls = parseRpcUrls(process.env.BSC_RPC_URL);
+        scanners.push(new EvmScanner(urls[0], "BSC", urls));
       }
       if (process.env.SOLANA_RPC_URL) {
-        scanners.push(new SolanaScanner(process.env.SOLANA_RPC_URL));
+        const urls = parseRpcUrls(process.env.SOLANA_RPC_URL);
+        scanners.push(new SolanaScanner(urls[0]));
       }
       if (process.env.TON_RPC_URL) {
         scanners.push(new TonScanner(process.env.TON_RPC_URL));
       }
       if (process.env.BTC_RPC_URL) {
-        scanners.push(new BtcScanner(process.env.BTC_RPC_URL));
+        const urls = parseRpcUrls(process.env.BTC_RPC_URL);
+        scanners.push(new BtcScanner(urls[0]));
       }
       if (process.env.TRON_RPC_URL) {
-        scanners.push(new TronScanner(process.env.TRON_RPC_URL));
+        const urls = parseRpcUrls(process.env.TRON_RPC_URL);
+        scanners.push(new TronScanner(urls[0]));
       }
 
       logger.info(

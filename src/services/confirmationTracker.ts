@@ -8,6 +8,7 @@ import { NotificationService } from "./notificationService.js";
 import { SweepDispatcher } from "./sweepDispatcher.js";
 import { logger } from "../config/logger.js";
 import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
+import { callWithResilience } from "../config/rpcResilience.js";
 
 export class ConfirmationTracker {
   private isRunning = false;
@@ -94,7 +95,11 @@ export class ConfirmationTracker {
     if (!rpcUrl) return;
 
     const provider = new ethers.JsonRpcProvider(rpcUrl);
-    const currentBlock = await provider.getBlockNumber();
+    const currentBlock = await callWithResilience(
+      blockchain,
+      () => provider.getBlockNumber(),
+      { timeoutMs: 10_000 },
+    );
     const required = REQUIRED_CONFIRMATIONS[blockchain];
 
     for (const tx of txs) {
@@ -104,7 +109,11 @@ export class ConfirmationTracker {
 
       // Re-verify on-chain before trusting block-depth alone - cheap
       // insurance against a reorg that replaced this tx.
-      const receipt = await provider.getTransactionReceipt(tx.txHash);
+      const receipt = await callWithResilience(
+        blockchain,
+        () => provider.getTransactionReceipt(tx.txHash),
+        { timeoutMs: 10_000 },
+      );
       if (!receipt || receipt.status !== 1) {
         logger.warn(
           { txHash: tx.txHash, blockchain },
@@ -129,14 +138,16 @@ export class ConfirmationTracker {
     if (!rpcUrl) return;
 
     const call = async (method: string, params: unknown[]) => {
-      const res = await fetch(rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: "confirm", method, params }),
-      });
-      const data: any = await res.json();
-      if (data.error) throw new Error(JSON.stringify(data.error));
-      return data.result;
+      return callWithResilience("BITCOIN", async () => {
+        const res = await fetch(rpcUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "confirm", method, params }),
+        });
+        const data: any = await res.json();
+        if (data.error) throw new Error(JSON.stringify(data.error));
+        return data.result;
+      }, { timeoutMs: 15_000 });
     };
 
     const tipInfo = await call("getblockchaininfo", []);
@@ -173,7 +184,7 @@ export class ConfirmationTracker {
     if (!rpcUrl) return;
 
     const tronWeb = new TronWeb({ fullHost: rpcUrl });
-    const nowBlock = await tronWeb.trx.getCurrentBlock();
+    const nowBlock = await callWithResilience("TRON", () => tronWeb.trx.getCurrentBlock(), { timeoutMs: 15_000 });
     const currentBlock = nowBlock.block_header.raw_data.number;
     const required = REQUIRED_CONFIRMATIONS.TRON;
 
@@ -182,7 +193,7 @@ export class ConfirmationTracker {
       const confirmations = currentBlock - tx.blockNumber + 1;
       if (confirmations < required) continue;
 
-      const info = await tronWeb.trx.getTransactionInfo(tx.txHash);
+      const info = await callWithResilience("TRON", () => tronWeb.trx.getTransactionInfo(tx.txHash), { timeoutMs: 15_000 });
       if (!info || info.result === "FAILED") {
         logger.warn(
           { txHash: tx.txHash },
@@ -228,8 +239,10 @@ export class ConfirmationTracker {
 
     let statuses;
     try {
-      const result = await connection.getSignatureStatuses(
-        validTxs.map((tx) => tx.txHash),
+      const result = await callWithResilience(
+        "SOLANA",
+        () => connection.getSignatureStatuses(validTxs.map((tx) => tx.txHash)),
+        { timeoutMs: 20_000 },
       );
       statuses = result.value;
     } catch (err) {
@@ -242,7 +255,11 @@ export class ConfirmationTracker {
       statuses = [];
       for (const tx of validTxs) {
         try {
-          const single = await connection.getSignatureStatuses([tx.txHash]);
+          const single = await callWithResilience(
+            "SOLANA",
+            () => connection.getSignatureStatuses([tx.txHash]),
+            { timeoutMs: 20_000 },
+          );
           statuses.push(single.value[0]);
         } catch (innerErr) {
           logger.error(

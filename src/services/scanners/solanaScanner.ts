@@ -7,6 +7,10 @@ import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
 import { paginateSignaturesUntilCursor } from "./solanaSignaturePaginator.js";
+import { callWithResilience } from "../../config/rpcResilience.js";
+
+const BASE_DELAY_MS = 2_000;
+const MAX_DELAY_MS = 60_000;
 
 const SIGNATURE_PAGE_LIMIT = 100;
 // Hard ceiling on pages per pass so a catastrophic backlog (e.g. an address
@@ -21,6 +25,7 @@ export class SolanaScanner implements IBlockchainScanner {
   private connection: Connection;
   private isRunning: boolean = false;
   private hasError: boolean = false;
+  private errorCount: number = 0;
   private pollIntervalMs: number;
   private lastTokenSyncAt = 0;
   private readonly TOKEN_SYNC_INTERVAL_MS =
@@ -105,6 +110,7 @@ export class SolanaScanner implements IBlockchainScanner {
         }
 
         this.hasError = false;
+        this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
@@ -123,7 +129,10 @@ export class SolanaScanner implements IBlockchainScanner {
             err: err instanceof Error ? err.message : String(err),
           },
         );
-        await new Promise((r) => setTimeout(r, 10000));
+        const delay = Math.min(BASE_DELAY_MS * 2 ** this.errorCount, MAX_DELAY_MS);
+        const jitter = delay * 0.1 * Math.random();
+        await new Promise((r) => setTimeout(r, delay + jitter));
+        this.errorCount++;
       }
     }
   }
@@ -148,7 +157,11 @@ export class SolanaScanner implements IBlockchainScanner {
 
     const { signatures: allSignatures, reachedCursor } =
       await paginateSignaturesUntilCursor(
-        (options) => this.connection.getSignaturesForAddress(pubkey, options),
+        (options) => callWithResilience(
+          "SOLANA",
+          () => this.connection.getSignaturesForAddress(pubkey, options),
+          { timeoutMs: 15_000 },
+        ),
         lastSeenSig,
         SIGNATURE_PAGE_LIMIT,
         MAX_SIGNATURE_PAGES,
@@ -164,10 +177,14 @@ export class SolanaScanner implements IBlockchainScanner {
     if (allSignatures.length === 0) return;
 
     for (const sigInfo of [...allSignatures].reverse()) {
-      const tx = await this.connection.getParsedTransaction(sigInfo.signature, {
-        maxSupportedTransactionVersion: 0,
-        commitment: "confirmed",
-      });
+      const tx = await callWithResilience(
+        "SOLANA",
+        () => this.connection.getParsedTransaction(sigInfo.signature, {
+          maxSupportedTransactionVersion: 0,
+          commitment: "confirmed",
+        }),
+        { timeoutMs: 15_000 },
+      );
 
       if (!tx || tx.meta?.err) continue;
 

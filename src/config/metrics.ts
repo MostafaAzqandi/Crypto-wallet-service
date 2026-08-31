@@ -57,6 +57,13 @@ export const seedingGasStuckGauge = new Gauge({
   registers: [metricsRegistry],
 });
 
+export const rpcCircuitBreakerState = new Gauge({
+  name: "rpc_circuit_breaker_state",
+  help: "Circuit breaker state: 0=closed, 1=open, 2=half_open",
+  labelNames: ["blockchain"],
+  registers: [metricsRegistry],
+});
+
 export async function checkMonitoringStack(): Promise<{
   prometheus: boolean | "not configured";
   grafana: boolean | "not configured";

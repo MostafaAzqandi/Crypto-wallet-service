@@ -6,12 +6,17 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
+import { callWithResilience } from "../../config/rpcResilience.js";
+
+const BASE_DELAY_MS = 2_000;
+const MAX_DELAY_MS = 60_000;
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
   private tonApiUrl: string;
   private isRunning: boolean = false;
   private hasError: boolean = false;
+  private errorCount: number = 0;
   private pollIntervalMs: number;
   private lastTokenSyncAt = 0;
   private readonly TOKEN_SYNC_INTERVAL_MS =
@@ -97,6 +102,7 @@ export class TonScanner implements IBlockchainScanner {
         }
 
         this.hasError = false;
+        this.errorCount = 0;
         scannerStatus.set({ blockchain: this.blockchain }, 1);
         await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       } catch (err) {
@@ -115,7 +121,10 @@ export class TonScanner implements IBlockchainScanner {
             err: err instanceof Error ? err.message : String(err),
           },
         );
-        await new Promise((r) => setTimeout(r, 10000));
+        const delay = Math.min(BASE_DELAY_MS * 2 ** this.errorCount, MAX_DELAY_MS);
+        const jitter = delay * 0.1 * Math.random();
+        await new Promise((r) => setTimeout(r, delay + jitter));
+        this.errorCount++;
       }
     }
   }
@@ -138,11 +147,15 @@ export class TonScanner implements IBlockchainScanner {
         ...(paginationHash && { hash: paginationHash }),
       });
 
-      const response = await fetch(
-        `${this.tonApiUrl}/getTransactions?${params}`,
-        {
-          headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
-        },
+      const response = await callWithResilience(
+        "TON",
+        () => fetch(
+          `${this.tonApiUrl}/getTransactions?${params}`,
+          {
+            headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+          },
+        ),
+        { timeoutMs: 15_000 },
       );
       const resData: any = await response.json();
 
