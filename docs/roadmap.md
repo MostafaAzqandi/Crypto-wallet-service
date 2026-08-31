@@ -63,7 +63,7 @@ All six chains (BTC, ETH, BSC, TRON, Solana, TON) have been validated end-to-end
 
 24. ~~Split scanners out of the API process into independently deployable worker(s).~~ - done.
 25. Move Solana (and ideally TON) from fixed-interval per-address polling to a push/webhook-based ingestion model as user volume grows.
-26. Add RPC failover/circuit-breaking per chain.
+26. ~~Add RPC failover/circuit-breaking per chain.~~ — Done. `src/config/rpcResilience.ts` provides `RpcCircuitBreaker` (CLOSED→OPEN→HALF_OPEN state machine), `callWithResilience()` wrapper with timeout via `Promise.race`, and `parseRpcUrls()` for comma-separated URL lists. All RPC calls across all five chain scanners, the confirmation tracker, and the sweeper engine are wrapped. Exponential backoff (2s base, 60s max + jitter) replaces flat error delays. Prometheus gauge `rpc_circuit_breaker_state` and AlertService integration on circuit OPEN/CLOSED transitions. Per-chain URL validation added to `env.ts`. 26 unit tests for state transitions, timeout, and parseRpcUrls. Also fixed a separate `SweepScheduler` bug where transactions stuck at `seeding_gas` were invisible to both scheduler and sweeper — see `status.md` bug #18.
 
 ## Phase 5 — Quality gates
 
