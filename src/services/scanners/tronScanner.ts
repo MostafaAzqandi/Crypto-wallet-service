@@ -318,10 +318,9 @@ export class TronScanner implements IBlockchainScanner {
 
           if (isTracked) {
             const rawAmountHex = dataHex.slice(72, 136);
-            const rawAmount = parseInt(rawAmountHex, 16);
-            const amount = (
-              rawAmount / Math.pow(10, tokenConfig.decimals)
-            ).toString();
+            const rawAmount = BigInt("0x" + rawAmountHex);
+            const divisor = 10n ** BigInt(tokenConfig.decimals);
+            const amount = (Number(rawAmount / divisor) + Number(rawAmount % divisor) / Number(divisor)).toString();
 
             await DepositService.processDeposit(
               this.blockchain,
