@@ -213,15 +213,19 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (ETH)",
     );
+    const waitPromise = broadcastResult.wait();
     await Promise.race([
-      broadcastResult.wait(),
+      waitPromise,
       new Promise((_, reject) =>
         setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
-          10_000,
+          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+          60_000,
         ),
       ),
-    ]);
+    ]).catch((err) => {
+      waitPromise.catch(() => {});
+      throw err;
+    });
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ETH)",
@@ -1204,15 +1208,19 @@ export class SweeperEngine {
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (ERC20)",
     );
+    const waitPromise = broadcastResult.wait();
     await Promise.race([
-      broadcastResult.wait(),
+      waitPromise,
       new Promise((_, reject) =>
         setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
-          10_000,
+          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+          60_000,
         ),
       ),
-    ]);
+    ]).catch((err) => {
+      waitPromise.catch(() => {});
+      throw err;
+    });
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ERC20)",
@@ -1294,15 +1302,19 @@ export class SweeperEngine {
       { depositAddress, sweepTxHash: broadcastResult.hash },
       "Waiting for on-chain confirmation (gas seeding)",
     );
+    const waitPromise = broadcastResult.wait();
     await Promise.race([
-      broadcastResult.wait(),
+      waitPromise,
       new Promise((_, reject) =>
         setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 10s")),
-          10_000,
+          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+          60_000,
         ),
       ),
-    ]);
+    ]).catch((err) => {
+      waitPromise.catch(() => {});
+      throw err;
+    });
     logger.info(
       { depositAddress, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (gas seeding)",
