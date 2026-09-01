@@ -39,134 +39,153 @@ export class WalletService {
     userId: string,
     blockchain: Blockchain, // Explicitly typed with your core Blockchain type!
   ): Promise<IDepositAddress> {
-    // 1. Check database for an existing wallet mapping
-    const existingWallet = await Wallet.findOne({ userId, blockchain });
-    if (existingWallet) {
-      if (blockchain === "TON") {
-        const tonConfig = AddressService.generateTonMemoConfig(
-          existingWallet.address,
-          existingWallet.derivationIndex,
-        );
-        return { address: tonConfig.address, memo: tonConfig.memo };
-      }
-      return { address: existingWallet.address, memo: null };
-    }
+    const MAX_LOCK_RETRIES = 5;
+    const LOCK_RETRY_DELAY_MS = 100;
 
-    // 2. Route Solana explicitly to the pre-generated pool allocation pipeline
-    if (blockchain === "SOLANA") {
-      const address = await this.allocateSolanaFromPool(userId);
-      return { address, memo: null };
-    }
-
-    // 3. Race-Condition Proof Index Synchronization
-    const indexKey = `wallet:next_index:${blockchain}`;
-    const lockKey = `wallet:lock:${blockchain}`;
-
-    const exists = await redisClient.exists(indexKey);
-    if (!exists) {
-      const acquiredLock = await redisClient.set(lockKey, "locked", {
-        NX: true,
-        EX: 5,
-      });
-      if (acquiredLock) {
-        try {
-          const stillNotExists = !(await redisClient.exists(indexKey));
-          if (stillNotExists) {
-            const highestWallet = await Wallet.findOne({ blockchain }).sort({
-              derivationIndex: -1,
-            });
-            const startIndex = highestWallet
-              ? highestWallet.derivationIndex + 1
-              : 0;
-            await redisClient.set(indexKey, startIndex);
-          }
-        } finally {
-          await redisClient.del(lockKey);
+    for (let attempt = 0; attempt <= MAX_LOCK_RETRIES; attempt++) {
+      // 1. Check database for an existing wallet mapping
+      const existingWallet = await Wallet.findOne({ userId, blockchain });
+      if (existingWallet) {
+        if (blockchain === "TON") {
+          const tonConfig = AddressService.generateTonMemoConfig(
+            existingWallet.address,
+            existingWallet.derivationIndex,
+          );
+          return { address: tonConfig.address, memo: tonConfig.memo };
         }
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        return this.getOrCreateAddress(userId, blockchain);
+        return { address: existingWallet.address, memo: null };
       }
-    }
 
-    const rawNextIndex = await redisClient.incr(indexKey);
-    const nextIndex = rawNextIndex - 1; // Convert to 0-based index
+      // 2. Route Solana explicitly to the pre-generated pool allocation pipeline
+      if (blockchain === "SOLANA") {
+        const address = await this.allocateSolanaFromPool(userId);
+        return { address, memo: null };
+      }
 
-    // 4. Cryptographic Derivation Routing
-    let derivedAddress = "";
-    let memo: string | undefined = undefined;
-    const xpub = process.env[`${blockchain}_XPUB`];
-    const tonMasterAddress = process.env.TON_MASTER_ADDRESS;
+      // 3. Race-Condition Proof Index Synchronization
+      const indexKey = `wallet:next_index:${blockchain}`;
+      const lockKey = `wallet:lock:${blockchain}`;
 
-    switch (blockchain) {
-      case "ETHEREUM":
-      case "BSC":
-        derivedAddress = AddressService.generateEVMAddress(xpub!, nextIndex);
-        break;
-      case "TRON":
-        derivedAddress = AddressService.generateTronAddress(xpub!, nextIndex);
-        break;
-      case "BITCOIN":
-        derivedAddress = AddressService.generateBitcoinAddress(
-          xpub!,
-          nextIndex,
-        );
-        break;
-      case "TON":
-        derivedAddress = tonMasterAddress!;
-        const tonConfig = AddressService.generateTonMemoConfig(
-          derivedAddress,
-          nextIndex,
-        );
-        memo = tonConfig.memo;
-        break;
-      default:
-        throw new AppError(
-          `Unsupported blockchain routing path: ${blockchain}`,
-          400,
-        );
-    }
-
-    // 5. Atomic Storage & Redis Warmup Integration
-    try {
-      await Wallet.create({
-        userId,
-        blockchain,
-        address: derivedAddress,
-        derivationIndex: nextIndex,
-        memo: memo,
-      });
-
-      const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
-      const formattedAddressForCache = this.formatScannerAddress(
-        derivedAddress,
-        blockchain,
-      );
-      await redisClient.sAdd(cacheKey, formattedAddressForCache);
-    } catch (dbError: any) {
-      if (dbError.code === 11000) {
-        await redisClient.decr(indexKey);
-
-        const fallbackWallet = await Wallet.findOne({ userId, blockchain });
-        if (fallbackWallet) {
-          if (blockchain === "TON") {
-            const tonConfig = AddressService.generateTonMemoConfig(
-              fallbackWallet.address,
-              fallbackWallet.derivationIndex,
+      const exists = await redisClient.exists(indexKey);
+      if (!exists) {
+        const acquiredLock = await redisClient.set(lockKey, "locked", {
+          NX: true,
+          EX: 5,
+        });
+        if (acquiredLock) {
+          try {
+            const stillNotExists = !(await redisClient.exists(indexKey));
+            if (stillNotExists) {
+              const highestWallet = await Wallet.findOne({ blockchain }).sort({
+                derivationIndex: -1,
+              });
+              const startIndex = highestWallet
+                ? highestWallet.derivationIndex + 1
+                : 0;
+              await redisClient.set(indexKey, startIndex);
+            }
+          } finally {
+            await redisClient.del(lockKey);
+          }
+          break;
+        } else {
+          if (attempt < MAX_LOCK_RETRIES) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, LOCK_RETRY_DELAY_MS),
             );
-            return { address: tonConfig.address, memo: tonConfig.memo };
+            continue;
           }
-          return { address: fallbackWallet.address, memo: null };
+          throw new AppError(
+            `Failed to acquire index lock for ${blockchain} after ${MAX_LOCK_RETRIES} retries`,
+            503,
+          );
         }
       }
-      throw dbError;
+
+      const rawNextIndex = await redisClient.incr(indexKey);
+      const nextIndex = rawNextIndex - 1; // Convert to 0-based index
+
+      // 4. Cryptographic Derivation Routing
+      let derivedAddress = "";
+      let memo: string | undefined = undefined;
+      const xpub = process.env[`${blockchain}_XPUB`];
+      const tonMasterAddress = process.env.TON_MASTER_ADDRESS;
+
+      switch (blockchain) {
+        case "ETHEREUM":
+        case "BSC":
+          derivedAddress = AddressService.generateEVMAddress(xpub!, nextIndex);
+          break;
+        case "TRON":
+          derivedAddress = AddressService.generateTronAddress(xpub!, nextIndex);
+          break;
+        case "BITCOIN":
+          derivedAddress = AddressService.generateBitcoinAddress(
+            xpub!,
+            nextIndex,
+          );
+          break;
+        case "TON":
+          derivedAddress = tonMasterAddress!;
+          const tonConfig = AddressService.generateTonMemoConfig(
+            derivedAddress,
+            nextIndex,
+          );
+          memo = tonConfig.memo;
+          break;
+        default:
+          throw new AppError(
+            `Unsupported blockchain routing path: ${blockchain}`,
+            400,
+          );
+      }
+
+      // 5. Atomic Storage & Redis Warmup Integration
+      try {
+        await Wallet.create({
+          userId,
+          blockchain,
+          address: derivedAddress,
+          derivationIndex: nextIndex,
+          memo: memo,
+        });
+
+        const cacheKey = `scanner:addresses:${blockchain.toLowerCase()}`;
+        const formattedAddressForCache = this.formatScannerAddress(
+          derivedAddress,
+          blockchain,
+        );
+        await redisClient.sAdd(cacheKey, formattedAddressForCache);
+      } catch (dbError: any) {
+        if (dbError.code === 11000) {
+          await redisClient.decr(indexKey);
+
+          const fallbackWallet = await Wallet.findOne({ userId, blockchain });
+          if (fallbackWallet) {
+            if (blockchain === "TON") {
+              const tonConfig = AddressService.generateTonMemoConfig(
+                fallbackWallet.address,
+                fallbackWallet.derivationIndex,
+              );
+              return { address: tonConfig.address, memo: tonConfig.memo };
+            }
+            return { address: fallbackWallet.address, memo: null };
+          }
+        }
+        throw dbError;
+      }
+
+      if (blockchain === "TON") {
+        return { address: derivedAddress, memo: memo! };
+      }
+
+      return { address: derivedAddress, memo: null };
     }
 
-    if (blockchain === "TON") {
-      return { address: derivedAddress, memo: memo! };
-    }
-
-    return { address: derivedAddress, memo: null };
+    throw new AppError(
+      `Failed to acquire index lock for ${blockchain} after ${MAX_LOCK_RETRIES} retries`,
+      503,
+    );
   }
 
   /**
