@@ -8,7 +8,10 @@ export class CursorStore {
 
   public static async load(blockchain: Blockchain): Promise<number | null> {
     const stored = await redisClient.get(this.keyFor(blockchain));
-    return stored !== null ? parseInt(stored, 10) : null;
+    if (stored === null) return null;
+    const parsed = parseInt(stored, 10);
+    if (Number.isNaN(parsed)) return null;
+    return parsed;
   }
 
   public static async save(
