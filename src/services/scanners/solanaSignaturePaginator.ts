@@ -52,6 +52,7 @@ export async function paginateSignaturesUntilCursor(
   maxPages = 50,
 ): Promise<SignaturePaginationResult> {
   const allSignatures: SignatureLike[] = [];
+  const seen = new Set<string>();
   let before: string | undefined = undefined;
   let reachedCursor = !lastSeenSignature; // nothing to reach on a first-ever run
 
@@ -72,13 +73,23 @@ export async function paginateSignaturesUntilCursor(
         // Only keep what's newer than the cursor - everything from
         // cursorIndex onward (inclusive of the cursor itself) is already
         // processed history, not new deposits.
-        allSignatures.push(...batch.slice(0, cursorIndex));
+        for (const sig of batch.slice(0, cursorIndex)) {
+          if (!seen.has(sig.signature)) {
+            seen.add(sig.signature);
+            allSignatures.push(sig);
+          }
+        }
         reachedCursor = true;
         break;
       }
     }
 
-    allSignatures.push(...batch);
+    for (const sig of batch) {
+      if (!seen.has(sig.signature)) {
+        seen.add(sig.signature);
+        allSignatures.push(sig);
+      }
+    }
 
     if (batch.length < pageLimit) break; // exhausted available history
 

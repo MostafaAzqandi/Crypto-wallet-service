@@ -462,6 +462,7 @@ export class SweeperEngine {
 
     // Rough fee estimate - swap for a real estimatesmartfee call before
     // trusting this beyond testnet.
+    // TODO: Use estimatesmartfee RPC when available
     const feeRateSatPerVByte = 10n;
     const estimatedVBytes = BigInt(110 + (utxos.length - 1) * 68);
     const estimatedFeeSats = feeRateSatPerVByte * estimatedVBytes;

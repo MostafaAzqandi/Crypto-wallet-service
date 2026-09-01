@@ -11,6 +11,7 @@ import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
 import { callWithResilience } from "../config/rpcResilience.js";
 
 export class ConfirmationTracker {
+  private static providerCache = new Map<string, ethers.JsonRpcProvider>();
   private isRunning = false;
   private intervalMs: number;
 
@@ -94,7 +95,11 @@ export class ConfirmationTracker {
         : process.env.BSC_RPC_URL;
     if (!rpcUrl) return;
 
-    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    let provider = ConfirmationTracker.providerCache.get(blockchain);
+    if (!provider) {
+      provider = new ethers.JsonRpcProvider(rpcUrl);
+      ConfirmationTracker.providerCache.set(blockchain, provider);
+    }
     const currentBlock = await callWithResilience(
       blockchain,
       () => provider.getBlockNumber(),
@@ -104,6 +109,7 @@ export class ConfirmationTracker {
 
     for (const tx of txs) {
       if (tx.blockNumber === undefined) continue;
+      if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
       if (confirmations < required) continue;
 
@@ -156,6 +162,7 @@ export class ConfirmationTracker {
 
     for (const tx of txs) {
       if (tx.blockNumber === undefined) continue;
+      if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
       if (confirmations < required) continue;
 
@@ -190,6 +197,7 @@ export class ConfirmationTracker {
 
     for (const tx of txs) {
       if (tx.blockNumber === undefined) continue;
+      if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
       if (confirmations < required) continue;
 

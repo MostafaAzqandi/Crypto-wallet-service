@@ -20,7 +20,11 @@ export const connectDatabase = async (): Promise<void> => {
       logger.warn("MongoDB disconnected"),
     );
 
-    await mongoose.connect(mongoUri);
+    await mongoose.connect(mongoUri, {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 5000,
+      retryWrites: true,
+    });
   } catch (error) {
     logger.fatal({ err: error }, "Failed to initialize database connection");
     process.exit(1);

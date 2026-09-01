@@ -51,7 +51,7 @@ export class BtcScanner implements IBlockchainScanner {
 
       scannerStatus.set({ blockchain: this.blockchain }, 1);
 
-      this.loop();
+      this.loop().catch((err) => logger.error({ err }, "BTC scanner loop crashed"));
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
@@ -133,7 +133,11 @@ export class BtcScanner implements IBlockchainScanner {
 
         if (block && block.tx) {
           for (const tx of block.tx) {
-            await this.processBtcTransaction(tx);
+            try {
+              await this.processBtcTransaction(tx);
+            } catch (err) {
+              logger.error({ err, txHash: tx.txid }, "Failed to process BTC transaction");
+            }
           }
         }
 

@@ -41,7 +41,7 @@ export class TonScanner implements IBlockchainScanner {
       this.lastTokenSyncAt = Date.now();
       logger.info({ blockchain: this.blockchain }, "Scanner starting");
       scannerStatus.set({ blockchain: this.blockchain }, 1);
-      this.loop();
+      this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
@@ -233,9 +233,11 @@ export class TonScanner implements IBlockchainScanner {
             return;
           }
 
-          const amount = (
-            Number(valueNanoTon) / Math.pow(10, nativeConfig.decimals)
-          ).toString();
+          const divisor = 10n ** BigInt(nativeConfig.decimals);
+          const whole = valueNanoTon / divisor;
+          const fraction = valueNanoTon % divisor;
+          const fractionStr = fraction.toString().padStart(nativeConfig.decimals, "0").replace(/0+$/, "");
+          const amount = fractionStr.length > 0 ? `${whole}.${fractionStr}` : whole.toString();
 
           await DepositService.processDeposit(
             this.blockchain,
@@ -252,7 +254,7 @@ export class TonScanner implements IBlockchainScanner {
     }
 
     // 2. Check Jetton Transfers (Checking the payload trigger)
-    if (tonTx.in_msg && tonTx.in_msg.msg_data?.text === "") {
+    if (tonTx.in_msg && !tonTx.in_msg.msg_data?.text) {
       await this.parseJettonTransfersIfPresent(address, tonTx, txHash, memo);
     }
   }
@@ -318,9 +320,12 @@ export class TonScanner implements IBlockchainScanner {
           continue;
         }
 
-        const amount = (
-          Number(msg.value) / Math.pow(10, tokenConfig.decimals)
-        ).toString();
+        const valueBigInt = BigInt(msg.value);
+        const jettonDivisor = 10n ** BigInt(tokenConfig.decimals);
+        const jettonWhole = valueBigInt / jettonDivisor;
+        const jettonFraction = valueBigInt % jettonDivisor;
+        const jettonFractionStr = jettonFraction.toString().padStart(tokenConfig.decimals, "0").replace(/0+$/, "");
+        const amount = jettonFractionStr.length > 0 ? `${jettonWhole}.${jettonFractionStr}` : jettonWhole.toString();
 
         await DepositService.processDeposit(
           this.blockchain,

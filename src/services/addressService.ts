@@ -122,13 +122,17 @@ export class AddressService {
   public static generateBitcoinAddress(xpub: string, index: number): string {
     if (!xpub) throw new AppError("BTC_XPUB configuration is missing", 500);
 
+    const network = process.env.BITCOIN_NETWORK === "mainnet"
+      ? bitcoin.networks.bitcoin
+      : bitcoin.networks.testnet;
+
     const sanitizedXpub = this.sanitizeExtendedPublicKey(xpub);
-    const node = bip32.fromBase58(sanitizedXpub, bitcoin.networks.testnet);
+    const node = bip32.fromBase58(sanitizedXpub, network);
     const child = node.derive(0).derive(index);
 
     const { address } = bitcoin.payments.p2wpkh({
       pubkey: child.publicKey,
-      network: bitcoin.networks.testnet,
+      network,
     });
 
     if (!address) throw new AppError("Bitcoin address derivation failed", 503);

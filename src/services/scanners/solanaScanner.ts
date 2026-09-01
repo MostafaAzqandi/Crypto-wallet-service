@@ -49,7 +49,7 @@ export class SolanaScanner implements IBlockchainScanner {
       this.lastTokenSyncAt = Date.now();
       logger.info({ blockchain: this.blockchain }, "Scanner starting");
       scannerStatus.set({ blockchain: this.blockchain }, 1);
-      this.loop();
+      this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
@@ -223,13 +223,13 @@ export class SolanaScanner implements IBlockchainScanner {
         type: "NATIVE",
       });
       if (nativeConfig) {
-        // Lamports (native SOL's smallest unit, 9 decimals) stay well
-        // within Number.MAX_SAFE_INTEGER for any realistic balance, so
-        // float division here is fine - unlike SPL token raw amounts below,
-        // which can have arbitrary decimals and much larger raw values.
-        const amount = (
-          netChange / Math.pow(10, nativeConfig.decimals)
-        ).toString();
+        // Use BigInt arithmetic to avoid float precision loss
+        const bigNetChange = BigInt(netChange);
+        const divisor = 10n ** BigInt(nativeConfig.decimals);
+        const whole = bigNetChange / divisor;
+        const fraction = bigNetChange % divisor;
+        const fractionStr = fraction.toString().padStart(nativeConfig.decimals, "0").replace(/0+$/, "");
+        const amount = fractionStr.length > 0 ? `${whole}.${fractionStr}` : whole.toString();
 
         await DepositService.processDeposit(
           this.blockchain,

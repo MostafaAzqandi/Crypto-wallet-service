@@ -18,7 +18,7 @@ const AssetConfigSchema = new Schema<IAssetConfigDocument>({
   type: {
     type: String,
     required: true,
-    enum: ["NATIVE", "TOKEN"],
+    enum: { values: ["NATIVE", "TOKEN"], message: "type must be NATIVE or TOKEN" },
   },
   contractAddress: {
     type: String,

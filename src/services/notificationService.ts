@@ -82,7 +82,14 @@ export class NotificationService {
     }
 
     for (const tx of missed) {
-      await this.notifyStatusChange(tx);
+      try {
+        await this.notifyStatusChange(tx);
+      } catch (err) {
+        logger.error(
+          { err, txHash: tx.txHash },
+          "Retry notification failed - continuing with remaining",
+        );
+      }
     }
   }
 }

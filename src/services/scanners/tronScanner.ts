@@ -63,7 +63,7 @@ export class TronScanner implements IBlockchainScanner {
       scannerStatus.set({ blockchain: this.blockchain }, 1);
 
       // Kick off processing loop safely in the background
-      this.loop();
+      this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
       logger.error({ err }, "initialize startup sequence failed");
       this.isRunning = false;
@@ -278,9 +278,12 @@ export class TronScanner implements IBlockchainScanner {
           });
 
           if (nativeConfig) {
-            const amount = (
-              Number(value.amount) / Math.pow(10, nativeConfig.decimals)
-            ).toString();
+            const amountBig = BigInt(value.amount);
+            const tronDivisor = 10n ** BigInt(nativeConfig.decimals);
+            const tronWhole = amountBig / tronDivisor;
+            const tronFraction = amountBig % tronDivisor;
+            const tronFractionStr = tronFraction.toString().padStart(nativeConfig.decimals, "0").replace(/0+$/, "");
+            const amount = tronFractionStr.length > 0 ? `${tronWhole}.${tronFractionStr}` : tronWhole.toString();
 
             await DepositService.processDeposit(
               this.blockchain,
@@ -301,9 +304,9 @@ export class TronScanner implements IBlockchainScanner {
     if (contractType === "TriggerSmartContract") {
       try {
         const contractAddress = this.convertHexToBase58(value.contract_address);
-        const dataHex = value.data;
+        const dataHex = value.data?.replace(/^0x/, "") || "";
 
-        if (dataHex && dataHex.startsWith("a9059cbb")) {
+        if (dataHex.startsWith("a9059cbb")) {
           const tokenConfig = this.supportedTokens.get(contractAddress);
           if (!tokenConfig) return;
 

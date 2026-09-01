@@ -15,7 +15,12 @@ export interface IWalletDocument extends Document {
 const WalletSchema = new Schema<IWalletDocument>(
   {
     userId: { type: String, required: true },
-    blockchain: { type: String, required: true, uppercase: true },
+    blockchain: {
+      type: String,
+      required: true,
+      uppercase: true,
+      enum: { values: ["BITCOIN", "ETHEREUM", "BSC", "TRON", "SOLANA", "TON"], message: "blockchain must be BITCOIN, ETHEREUM, BSC, TRON, SOLANA, or TON" },
+    },
     address: {
       type: String,
       required: true,

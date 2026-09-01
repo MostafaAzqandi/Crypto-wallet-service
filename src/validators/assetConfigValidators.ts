@@ -8,8 +8,8 @@ export const upsertAssetConfigSchema = z
     type: z.enum(["NATIVE", "TOKEN"]),
     contractAddress: z.string().trim().nullable().optional(),
     decimals: z.number().int().min(0).max(30),
-    minSweepThreshold: z.string().trim(),
-    estimatedGasLimit: z.number().int().min(0),
+    minSweepThreshold: z.string().trim().regex(/^\d+(\.\d+)?$/, "minSweepThreshold must be a numeric string"),
+    estimatedGasLimit: z.number().int().min(1),
   })
   .refine(
     (data) =>

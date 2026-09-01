@@ -37,4 +37,13 @@ const SolanaPoolSchema = new Schema<ISolanaPoolDocument>({
   },
 });
 
+SolanaPoolSchema.pre("save", function () {
+  if (this.isAllocated === false && this.assignedToUser !== null) {
+    this.invalidate("assignedToUser", "assignedToUser must be null when isAllocated is false");
+  }
+  if (this.isAllocated === true && this.assignedToUser === null) {
+    this.invalidate("assignedToUser", "assignedToUser must not be null when isAllocated is true");
+  }
+});
+
 export const SolanaPool = model<ISolanaPoolDocument>("SolanaPool", SolanaPoolSchema);

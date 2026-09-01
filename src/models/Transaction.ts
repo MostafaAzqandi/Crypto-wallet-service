@@ -23,10 +23,20 @@ const TransactionSchema = new Schema<ITransactionDocument>(
     logIndex: { type: Number, required: true, default: 0 },
     address: { type: String, required: true, index: true }, // Keep original case for TON central address
     memo: { type: String, default: null, index: true },
-    blockchain: { type: String, required: true, uppercase: true },
+    blockchain: {
+      type: String,
+      required: true,
+      uppercase: true,
+      enum: { values: ["BITCOIN", "ETHEREUM", "BSC", "TRON", "SOLANA", "TON"], message: "blockchain must be BITCOIN, ETHEREUM, BSC, TRON, SOLANA, or TON" },
+    },
     amount: { type: String, required: true },
     userId: { type: String, required: true, index: true },
-    status: { type: String, required: true, default: "detected" },
+    status: {
+      type: String,
+      required: true,
+      default: "detected",
+      enum: { values: ["detected", "confirmed", "seeding_gas", "completed", "failed"], message: "status must be detected, confirmed, seeding_gas, completed, or failed" },
+    },
     asset: { type: String, required: true, uppercase: true },
     blockNumber: { type: Number },
     notifiedAt: { type: Date, default: null },

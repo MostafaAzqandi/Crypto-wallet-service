@@ -40,7 +40,7 @@ export class WalletService {
     blockchain: Blockchain, // Explicitly typed with your core Blockchain type!
   ): Promise<IDepositAddress> {
     const MAX_LOCK_RETRIES = 5;
-    const LOCK_RETRY_DELAY_MS = 100;
+    const LOCK_RETRY_DELAY_MS = 200;
 
     for (let attempt = 0; attempt <= MAX_LOCK_RETRIES; attempt++) {
       // 1. Check database for an existing wallet mapping
@@ -66,40 +66,38 @@ export class WalletService {
       const indexKey = `wallet:next_index:${blockchain}`;
       const lockKey = `wallet:lock:${blockchain}`;
 
-      const exists = await redisClient.exists(indexKey);
-      if (!exists) {
-        const acquiredLock = await redisClient.set(lockKey, "locked", {
-          NX: true,
-          EX: 5,
-        });
-        if (acquiredLock) {
-          try {
-            const stillNotExists = !(await redisClient.exists(indexKey));
-            if (stillNotExists) {
-              const highestWallet = await Wallet.findOne({ blockchain }).sort({
-                derivationIndex: -1,
-              });
-              const startIndex = highestWallet
-                ? highestWallet.derivationIndex + 1
-                : 0;
-              await redisClient.set(indexKey, startIndex);
-            }
-          } finally {
-            await redisClient.del(lockKey);
-          }
-          break;
-        } else {
-          if (attempt < MAX_LOCK_RETRIES) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, LOCK_RETRY_DELAY_MS),
-            );
-            continue;
-          }
-          throw new AppError(
-            `Failed to acquire index lock for ${blockchain} after ${MAX_LOCK_RETRIES} retries`,
-            503,
+      // Try to acquire lock directly - if it fails, wait and retry
+      const acquiredLock = await redisClient.set(lockKey, "locked", {
+        NX: true,
+        EX: 5,
+      });
+      if (!acquiredLock) {
+        if (attempt < MAX_LOCK_RETRIES) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, LOCK_RETRY_DELAY_MS),
           );
+          continue;
         }
+        throw new AppError(
+          `Failed to acquire index lock for ${blockchain} after ${MAX_LOCK_RETRIES} retries`,
+          503,
+        );
+      }
+
+      // Lock acquired - check and initialize index if needed
+      try {
+        const exists = await redisClient.exists(indexKey);
+        if (!exists) {
+          const highestWallet = await Wallet.findOne({ blockchain }).sort({
+            derivationIndex: -1,
+          });
+          const startIndex = highestWallet
+            ? highestWallet.derivationIndex + 1
+            : 0;
+          await redisClient.set(indexKey, startIndex);
+        }
+      } finally {
+        await redisClient.del(lockKey);
       }
 
       const rawNextIndex = await redisClient.incr(indexKey);
@@ -110,6 +108,19 @@ export class WalletService {
       let memo: string | undefined = undefined;
       const xpub = process.env[`${blockchain}_XPUB`];
       const tonMasterAddress = process.env.TON_MASTER_ADDRESS;
+
+      if (blockchain !== "TON" && !xpub) {
+        throw new AppError(
+          `${blockchain}_XPUB environment variable is not configured`,
+          500,
+        );
+      }
+      if (blockchain === "TON" && !tonMasterAddress) {
+        throw new AppError(
+          "TON_MASTER_ADDRESS environment variable is not configured",
+          500,
+        );
+      }
 
       switch (blockchain) {
         case "ETHEREUM":
@@ -225,6 +236,11 @@ export class WalletService {
         // the existing wallet's address rather than the one we just claimed.
         const existing = await Wallet.findOne({ userId, blockchain: "SOLANA" });
         if (existing) {
+          // Release the orphaned pool row since we're returning the existing wallet
+          await SolanaPool.updateOne(
+            { address: poolWallet.address },
+            { $set: { isAllocated: false }, $unset: { assignedToUser: "" } },
+          );
           const cacheKey = "scanner:addresses:solana";
           await redisClient.sAdd(
             cacheKey,

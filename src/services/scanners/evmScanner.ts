@@ -71,7 +71,7 @@ export class EvmScanner implements IBlockchainScanner {
       scannerStatus.set({ blockchain: this.blockchain }, 1);
 
       // Kick off processing loop in background
-      this.loop();
+      this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
       logger.error(
         { err, blockchain: this.blockchain },
@@ -100,15 +100,16 @@ export class EvmScanner implements IBlockchainScanner {
       type: "TOKEN",
     });
 
-    this.supportedTokens.clear();
+    const newMap = new Map<string, { symbol: string; decimals: number }>();
     for (const token of tokens) {
       if (token.contractAddress) {
-        this.supportedTokens.set(token.contractAddress.toLowerCase(), {
+        newMap.set(token.contractAddress.toLowerCase(), {
           symbol: token.symbol,
           decimals: token.decimals,
         });
       }
     }
+    this.supportedTokens = newMap;
   }
 
   private async loop(): Promise<void> {
@@ -154,6 +155,19 @@ export class EvmScanner implements IBlockchainScanner {
             ),
           ),
         );
+
+        // Verify parent hash chain integrity after concurrent block fetch
+        for (let i = 1; i < blocks.length; i++) {
+          const prev = blocks[i - 1];
+          const curr = blocks[i];
+          if (prev && curr && prev.hash && curr.parentHash && prev.hash !== curr.parentHash) {
+            logger.warn(
+              { blockchain: this.blockchain, fromBlock: blockNumbers[0], toBlock: blockNumbers[blockNumbers.length - 1] },
+              "Detected parentHash mismatch after concurrent block fetch - skipping batch to avoid stale data",
+            );
+            break;
+          }
+        }
 
         for (const block of blocks) {
           if (!block?.prefetchedTransactions) continue;
