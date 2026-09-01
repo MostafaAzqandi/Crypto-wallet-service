@@ -21,7 +21,7 @@ export const userIdParamSchema = z.object({
 });
 
 export const txHashParamSchema = z.object({
-  txHash: z.string().trim().min(1).max(128),
+  txHash: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9]+$/),
 });
 
 export const paginationQuerySchema = z.object({
