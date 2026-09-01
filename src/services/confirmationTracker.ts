@@ -305,12 +305,47 @@ export class ConfirmationTracker {
   }
 
   private async checkTonConfirmations(txs: any[]): Promise<void> {
-    // TON has fast, near-immediate finality once a transaction appears at
-    // all - treat "still findable on re-query" as the confirmation check,
-    // rather than modeling a real block-depth count.
+    const rpcUrl = process.env.TON_RPC_URL;
+    if (!rpcUrl) return;
+
     for (const tx of txs) {
-      tx.status = "confirmed";
-      logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        let response: Response;
+        try {
+          const params = new URLSearchParams({
+            address: tx.address,
+            limit: "1",
+            hash: tx.txHash,
+          });
+          response = await fetch(`${rpcUrl}/getTransactions?${params}`, {
+            headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+
+        const resData: any = await response.json();
+        if (!resData.ok || !resData.result || resData.result.length === 0) {
+          logger.warn(
+            { txHash: tx.txHash, address: tx.address },
+            "TON deposit no longer findable on-chain - marking failed",
+          );
+          tx.status = "failed";
+        } else {
+          tx.status = "confirmed";
+          logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
+        }
+      } catch (err) {
+        logger.error(
+          { err, txHash: tx.txHash },
+          "TON confirmation check failed - skipping for now",
+        );
+        continue;
+      }
+
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);
