@@ -1,5 +1,7 @@
 import dotenv from "dotenv";
 dotenv.config();
+import { reloadLogLevel } from "./config/logger.js";
+reloadLogLevel();
 import type { Request, Response } from "express";
 import express from "express";
 import mongoose from "mongoose";
