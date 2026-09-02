@@ -127,7 +127,11 @@ export class SweepScheduler {
     }
 
     for (const [key, txs] of byWallet) {
-      const [blockchainRaw, address, asset] = key.split(":");
+      const [blockchainRaw, ...rest] = key.split(":");
+      const addressAsset = rest.join(":");
+      const lastColon = addressAsset.lastIndexOf(":");
+      const address = lastColon >= 0 ? addressAsset.slice(0, lastColon) : addressAsset;
+      const asset = lastColon >= 0 ? addressAsset.slice(lastColon + 1) : "";
 
       if (!isBlockchain(blockchainRaw)) {
         logger.error({ key }, "Malformed sweep group key - skipping");

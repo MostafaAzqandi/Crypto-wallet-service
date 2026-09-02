@@ -90,7 +90,11 @@ export class DepositService {
         error &&
         typeof error === "object" &&
         "code" in error &&
-        error.code === 11000
+        error.code === 11000 &&
+        "keyPattern" in error &&
+        error.keyPattern &&
+        typeof error.keyPattern === "object" &&
+        "txHash" in error.keyPattern
       ) {
         return;
       }

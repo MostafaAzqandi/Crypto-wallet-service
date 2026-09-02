@@ -1,6 +1,9 @@
 import { logger } from "../config/logger.js";
 
 export class AlertService {
+  // NOTE: Cooldown is in-memory and resets on process restart. This is
+  // intentional - after a restart you want to know if the underlying
+  // problem is still occurring.
   private static lastAlertedAt = new Map<string, number>();
   private static readonly COOLDOWN_MS = Number(process.env.ALERT_COOLDOWN_MS) || 15 * 60 * 1000;
 

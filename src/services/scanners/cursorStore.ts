@@ -18,7 +18,7 @@ export class CursorStore {
     blockchain: Blockchain,
     block: number,
   ): Promise<void> {
-    await redisClient.set(this.keyFor(blockchain), block.toString());
+    await redisClient.set(this.keyFor(blockchain), block.toString(), { EX: 60 * 60 * 24 * 30 });
   }
   private static addressKeyFor(
     blockchain: Blockchain,
@@ -39,6 +39,6 @@ export class CursorStore {
     address: string,
     lt: string,
   ): Promise<void> {
-    await redisClient.set(this.addressKeyFor(blockchain, address), lt);
+    await redisClient.set(this.addressKeyFor(blockchain, address), lt, { EX: 60 * 60 * 24 * 30 });
   }
 }

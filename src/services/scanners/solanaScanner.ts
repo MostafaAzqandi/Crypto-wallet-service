@@ -121,7 +121,7 @@ export class SolanaScanner implements IBlockchainScanner {
         }
         logger.error(
           { err, blockchain: "SOLANA" },
-          "Scanner error processing block",
+          "Scanner error processing signatures",
         );
         this.hasError = true;
         scannerStatus.set({ blockchain: this.blockchain }, -1);
