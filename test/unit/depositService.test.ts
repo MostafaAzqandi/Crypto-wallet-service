@@ -176,7 +176,10 @@ describe("DepositService.processDeposit", () => {
 
   it("swallows a duplicate-key (11000) error silently - expected idempotency path", async () => {
     (Wallet.findOne as any).mockResolvedValueOnce({ userId: "user1" });
-    (Transaction.create as any).mockRejectedValueOnce({ code: 11000 });
+    (Transaction.create as any).mockRejectedValueOnce({
+      code: 11000,
+      keyPattern: { txHash: 1 },
+    });
 
     await expect(
       DepositService.processDeposit(

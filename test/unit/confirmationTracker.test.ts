@@ -69,6 +69,7 @@ describe("ConfirmationTracker.checkEvmConfirmations", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    (ConfirmationTracker as any).providerCache?.clear();
     process.env.ETH_RPC_URL = "http://fake-eth-rpc";
   });
   afterEach(() => {
