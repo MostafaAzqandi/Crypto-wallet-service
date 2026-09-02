@@ -249,7 +249,7 @@ export class EvmScanner implements IBlockchainScanner {
     const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
 
     const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
-    logger.debug({ blockchain: this.blockchain, address: addressLower, isUserWallet }, "EVM native deposit address check");
+
     if (!isUserWallet) return;
 
     // A plain value transfer was included in this block, but inclusion
