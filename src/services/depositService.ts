@@ -49,6 +49,8 @@ export class DepositService {
 
       const walletRecord = await Wallet.findOne(walletQuery);
 
+      logger.debug({ blockchain, address: normalizedAddress, memo, walletFound: !!walletRecord }, "Deposit wallet lookup result");
+
       if (!walletRecord) {
         // Not our customer's address (or, for TON, no wallet matches this
         // memo specifically); ignore safely

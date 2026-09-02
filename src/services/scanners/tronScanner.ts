@@ -250,6 +250,7 @@ export class TronScanner implements IBlockchainScanner {
     // isTracked check below regardless.
     const executionResult = tx.ret?.[0]?.contractRet;
     if (executionResult !== "SUCCESS") {
+      logger.debug({ txID, executionResult, blockNumber }, "TRON transaction execution failed - skipping");
       return;
     }
 

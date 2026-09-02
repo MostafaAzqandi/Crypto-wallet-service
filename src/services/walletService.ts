@@ -43,6 +43,7 @@ export class WalletService {
     const LOCK_RETRY_DELAY_MS = 200;
 
     for (let attempt = 0; attempt <= MAX_LOCK_RETRIES; attempt++) {
+      logger.debug({ blockchain, attempt }, "Attempting to acquire index lock for address derivation");
       // 1. Check database for an existing wallet mapping
       const existingWallet = await Wallet.findOne({ userId, blockchain });
       if (existingWallet) {
@@ -95,6 +96,7 @@ export class WalletService {
             ? highestWallet.derivationIndex + 1
             : 0;
           await redisClient.set(indexKey, startIndex);
+          logger.debug({ blockchain, startIndex }, "Initialized Redis derivation index");
         }
       } finally {
         await redisClient.del(lockKey);
@@ -150,6 +152,8 @@ export class WalletService {
             400,
           );
       }
+
+      logger.debug({ blockchain, nextIndex, derivedAddress }, "Address derived via HD path");
 
       // 5. Atomic Storage & Redis Warmup Integration
       try {
@@ -236,6 +240,7 @@ export class WalletService {
         // the existing wallet's address rather than the one we just claimed.
         const existing = await Wallet.findOne({ userId, blockchain: "SOLANA" });
         if (existing) {
+          logger.debug({ userId, address: existing.address, blockchain: "SOLANA" }, "Solana pool allocation race - falling back to existing wallet");
           // Release the orphaned pool row since we're returning the existing wallet
           await SolanaPool.updateOne(
             { address: poolWallet.address },
@@ -268,6 +273,7 @@ export class WalletService {
       NX: true,
       EX: 30, // safety TTL in case the holder crashes mid-replenish
     });
+    logger.debug({ userId, lockAcquired, lockKey }, "Solana pool replenish lock attempt");
 
     if (!lockAcquired) {
       // Someone else is already replenishing - wait briefly and retry the allocation
@@ -308,6 +314,8 @@ export class WalletService {
           body: JSON.stringify({ batchSize: 5000 }),
         },
       );
+
+      logger.debug({ responseOk: response.ok, responseStatus: response.status, blockchain: "SOLANA" }, "Vault replenish-solana API response received");
 
       if (!response.ok) {
         throw new AppError(

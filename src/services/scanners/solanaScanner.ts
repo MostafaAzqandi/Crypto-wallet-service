@@ -98,6 +98,7 @@ export class SolanaScanner implements IBlockchainScanner {
 
         for (const address of trackedAddresses) {
           if (!this.isRunning) break;
+          logger.debug({ blockchain: "SOLANA", addressCount: trackedAddresses.length, currentAddress: address }, "Polling Solana address for new signatures");
           await this.processAccountSignatures(address);
         }
 

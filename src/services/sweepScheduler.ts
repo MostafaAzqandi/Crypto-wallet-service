@@ -143,11 +143,15 @@ export class SweepScheduler {
       const total = txs.reduce((sum, tx) => sum + parseFloat(tx.amount), 0);
 
       if (config && total < parseFloat(config.minSweepThreshold)) {
+        logger.debug({ blockchain, address, asset, total, threshold: config?.minSweepThreshold }, "Below minSweepThreshold - skipping sweep");
         continue; // below threshold, leave for a future pass to accumulate
       }
 
       const wallet = await Wallet.findOne({ blockchain, address });
-      if (!wallet) continue;
+      if (!wallet) {
+        logger.debug({ blockchain, address, asset }, "No wallet record found for sweep - skipping");
+        continue;
+      }
 
       // Revert stuck seeding_gas deposits back to confirmed before dispatching.
       // The sweeper engine only queries for { status: "confirmed" }, so without

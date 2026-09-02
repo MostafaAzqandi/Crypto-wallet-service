@@ -1,4 +1,5 @@
 import { redisClient } from "../../config/redis.js";
+import { logger } from "../../config/logger.js";
 import type { Blockchain } from "../../types/index.js";
 
 export class CursorStore {
@@ -19,6 +20,7 @@ export class CursorStore {
     block: number,
   ): Promise<void> {
     await redisClient.set(this.keyFor(blockchain), block.toString(), { EX: 60 * 60 * 24 * 30 });
+    logger.debug({ blockchain, block }, "Saved scanner cursor to Redis");
   }
   private static addressKeyFor(
     blockchain: Blockchain,
@@ -40,5 +42,6 @@ export class CursorStore {
     lt: string,
   ): Promise<void> {
     await redisClient.set(this.addressKeyFor(blockchain, address), lt, { EX: 60 * 60 * 24 * 30 });
+    logger.debug({ blockchain, address, lt }, "Saved address cursor to Redis");
   }
 }

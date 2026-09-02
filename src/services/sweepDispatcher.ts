@@ -36,6 +36,8 @@ export class SweepDispatcher {
 
       const isNativeAsset = this.isNativeSymbol(blockchain, asset);
 
+      logger.debug({ blockchain, asset, isNativeAsset: this.isNativeSymbol(blockchain, asset), walletId: wallet._id?.toString() }, "Sweep routing decision");
+
       switch (blockchain) {
         case "ETHEREUM":
           if (isNativeAsset) {

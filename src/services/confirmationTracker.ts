@@ -111,7 +111,10 @@ export class ConfirmationTracker {
       if (tx.blockNumber === undefined) continue;
       if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
-      if (confirmations < required) continue;
+      if (confirmations < required) {
+        logger.debug({ txHash: tx.txHash, blockchain, blockNumber: tx.blockNumber, currentBlock, confirmations, required }, "Skipping confirmation check: not enough confirmations yet");
+        continue;
+      }
 
       // Re-verify on-chain before trusting block-depth alone - cheap
       // insurance against a reorg that replaced this tx.
@@ -164,7 +167,10 @@ export class ConfirmationTracker {
       if (tx.blockNumber === undefined) continue;
       if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
-      if (confirmations < required) continue;
+      if (confirmations < required) {
+        logger.debug({ txHash: tx.txHash, blockchain: "BITCOIN", blockNumber: tx.blockNumber, currentBlock, confirmations, required }, "Skipping confirmation check: not enough confirmations yet");
+        continue;
+      }
 
       const txout = await call("gettxout", [tx.txHash, tx.logIndex, true]);
       if (!txout) {
@@ -199,7 +205,10 @@ export class ConfirmationTracker {
       if (tx.blockNumber === undefined) continue;
       if (tx.blockNumber > currentBlock) continue;
       const confirmations = currentBlock - tx.blockNumber + 1;
-      if (confirmations < required) continue;
+      if (confirmations < required) {
+        logger.debug({ txHash: tx.txHash, blockchain: "TRON", blockNumber: tx.blockNumber, currentBlock, confirmations, required }, "Skipping confirmation check: not enough confirmations yet");
+        continue;
+      }
 
       const info = await callWithResilience("TRON", () => tronWeb.trx.getTransactionInfo(tx.txHash), { timeoutMs: 15_000 });
       if (!info || info.result === "FAILED") {

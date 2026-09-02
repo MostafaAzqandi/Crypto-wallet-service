@@ -120,6 +120,7 @@ export class SweeperEngine {
     }
 
     const sweepAmount = balance - estimatedFee;
+    logger.debug({ address: wallet.address, blockchain, balance: balance.toString(), gasLimit: gasLimit.toString(), maxFeePerGas: maxFeePerGas.toString(), sweepAmount: sweepAmount.toString() }, "EVM sweep fee calculation");
     const nonce = await callWithResilience(
       blockchain,
       () => provider.getTransactionCount(wallet.address, "pending"),
@@ -1344,6 +1345,7 @@ export class SweeperEngine {
         response.status,
       );
     const { signedTx } = (await response.json()) as { signedTx: string };
+    logger.debug({ blockchain, derivationIndex, signedTxLength: signedTx.length }, "Vault signing response received");
     return signedTx;
   }
 

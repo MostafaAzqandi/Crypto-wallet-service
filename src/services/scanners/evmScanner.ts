@@ -178,6 +178,8 @@ export class EvmScanner implements IBlockchainScanner {
           }
         }
 
+        logger.debug({ blockchain: this.blockchain, fromBlock: this.currentBlock - batchSize, toBlock: this.currentBlock - 1, batchSize }, "EVM block batch processed");
+
         // One ranged getLogs call covers the whole batch's token transfers
         await this.checkTokenDepositsRanged(
           this.currentBlock,
@@ -247,6 +249,7 @@ export class EvmScanner implements IBlockchainScanner {
     const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
 
     const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
+    logger.debug({ blockchain: this.blockchain, address: addressLower, isUserWallet }, "EVM native deposit address check");
     if (!isUserWallet) return;
 
     // A plain value transfer was included in this block, but inclusion
@@ -323,7 +326,7 @@ export class EvmScanner implements IBlockchainScanner {
     // TriggerSmartContract/transfer call never emits its Transfer event,
     // so this token-deposit path is already immune to the
     // included-but-reverted class of bug that affects native transfers.
-    const logs = await callWithResilience(
+      const logs = await callWithResilience(
       this.blockchain,
       () =>
         this.provider.getLogs({
@@ -333,6 +336,7 @@ export class EvmScanner implements IBlockchainScanner {
         }),
       { timeoutMs: 10_000 },
     );
+    logger.debug({ blockchain: this.blockchain, fromBlock, toBlock, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
 
     for (const log of logs) {
       if (!log.topics[1] || !log.topics[2]) continue;
