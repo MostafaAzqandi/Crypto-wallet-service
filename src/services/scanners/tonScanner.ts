@@ -183,7 +183,7 @@ export class TonScanner implements IBlockchainScanner {
         return;
       }
 
-      logger.debug({ address, resultCount: resData.result?.length, newestLt: resData.result?.[0]?.transaction_id?.lt, reachedEnd: resData.result.length < 100 }, "TON transaction page fetched");
+      logger.trace({ address, resultCount: resData.result?.length, newestLt: resData.result?.[0]?.transaction_id?.lt, reachedEnd: resData.result.length < 100 }, "TON transaction page fetched");
 
       if (resData.result.length === 0) break;
 

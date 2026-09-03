@@ -132,7 +132,7 @@ export class BtcScanner implements IBlockchainScanner {
         const block = await this.getRpcBlock(blockHash);
 
         if (block && block.tx) {
-          logger.debug({ blockchain: "BITCOIN", blockNumber: this.currentBlock, txCount: block.tx?.length ?? 0 }, "BTC block scanned");
+          logger.trace({ blockchain: "BITCOIN", blockNumber: this.currentBlock, txCount: block.tx?.length ?? 0 }, "BTC block scanned");
           for (const tx of block.tx) {
             try {
               await this.processBtcTransaction(tx);

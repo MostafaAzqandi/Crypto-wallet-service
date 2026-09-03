@@ -178,7 +178,7 @@ export class EvmScanner implements IBlockchainScanner {
           }
         }
 
-        logger.debug({ blockchain: this.blockchain, fromBlock: this.currentBlock - batchSize, toBlock: this.currentBlock - 1, batchSize }, "EVM block batch processed");
+        logger.trace({ blockchain: this.blockchain, fromBlock: this.currentBlock - batchSize, toBlock: this.currentBlock - 1, batchSize }, "EVM block batch processed");
 
         // One ranged getLogs call covers the whole batch's token transfers
         await this.checkTokenDepositsRanged(
@@ -336,7 +336,7 @@ export class EvmScanner implements IBlockchainScanner {
         }),
       { timeoutMs: 10_000 },
     );
-    logger.debug({ blockchain: this.blockchain, fromBlock, toBlock, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
+    logger.trace({ blockchain: this.blockchain, fromBlock, toBlock, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
 
     for (const log of logs) {
       if (!log.topics[1] || !log.topics[2]) continue;
