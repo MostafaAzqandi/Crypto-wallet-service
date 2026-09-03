@@ -171,6 +171,7 @@ export async function callWithResilience<T>(
           circuitBreaker.recordFailure(chain);
           reject(err);
         }
-      });
+      })
+      .catch(() => {}); // suppress unhandled rejection when timeout fires first
   });
 }

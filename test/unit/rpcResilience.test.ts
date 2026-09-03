@@ -258,6 +258,7 @@ describe("callWithResilience", () => {
       () => new Promise((resolve) => setTimeout(resolve, 60_000)),
     );
     const promise = callWithResilience("ETH", fn, { timeoutMs: 1000 });
+    promise.catch(() => {}); // prevent unhandled rejection when timeout fires
     // Advance past the timeout
     await vi.advanceTimersByTimeAsync(1001);
     await expect(promise).rejects.toThrow("timed out");
@@ -282,6 +283,7 @@ describe("callWithResilience", () => {
       () => new Promise((resolve) => setTimeout(resolve, 60_000)),
     );
     const promise = callWithResilience("ETH", fn);
+    promise.catch(() => {}); // prevent unhandled rejection when timeout fires
     await vi.advanceTimersByTimeAsync(10_001);
     await expect(promise).rejects.toThrow("timed out after 10000ms");
   });
