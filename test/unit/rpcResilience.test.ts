@@ -172,7 +172,7 @@ describe("RpcCircuitBreaker", () => {
     breaker.recordFailure("ETH");
     breaker.recordFailure("ETH");
     expect(AlertService.fire).toHaveBeenCalledWith(
-      "rpc_circuit_open_ETH",
+      "rpc_circuit_open_ETH_default",
       expect.stringContaining("Circuit breaker opened for ETH"),
       expect.objectContaining({ chain: "ETH" }),
     );
@@ -186,7 +186,7 @@ describe("RpcCircuitBreaker", () => {
     vi.advanceTimersByTime(10_001);
     breaker.canExecute("ETH"); // HALF_OPEN
     breaker.recordSuccess("ETH"); // CLOSED
-    expect(AlertService.resolve).toHaveBeenCalledWith("rpc_circuit_open_ETH");
+    expect(AlertService.resolve).toHaveBeenCalledWith("rpc_circuit_open_ETH_default");
   });
 
   it("isolates state per chain", () => {
@@ -211,8 +211,8 @@ describe("RpcCircuitBreaker", () => {
 describe("callWithResilience", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    circuitBreaker.reset("ETH");
-    circuitBreaker.reset("BSC");
+    circuitBreaker.reset("ETH::default");
+    circuitBreaker.reset("BSC::default");
     vi.mocked(AlertService.fire).mockClear();
     vi.mocked(AlertService.resolve).mockClear();
   });
@@ -231,10 +231,10 @@ describe("callWithResilience", () => {
   });
 
   it("throws immediately when circuit is OPEN", async () => {
-    circuitBreaker.reset("ETH");
-    // Trip the breaker manually
-    for (let i = 0; i < 5; i++) circuitBreaker.recordFailure("ETH");
-    expect(circuitBreaker.getState("ETH")).toBe("OPEN");
+    circuitBreaker.reset("ETH::default");
+    // Trip the breaker manually (callWithResilience uses "ETH::default" as key)
+    for (let i = 0; i < 5; i++) circuitBreaker.recordFailure("ETH::default");
+    expect(circuitBreaker.getState("ETH::default")).toBe("OPEN");
 
     const fn = vi.fn().mockResolvedValue("ok");
     await expect(
@@ -265,17 +265,17 @@ describe("callWithResilience", () => {
   });
 
   it("resets failure counter on success", async () => {
-    circuitBreaker.reset("ETH");
-    circuitBreaker.recordFailure("ETH"); // 1 failure
-    circuitBreaker.recordFailure("ETH"); // 2 failures
+    circuitBreaker.reset("ETH::default");
+    circuitBreaker.recordFailure("ETH::default"); // 1 failure
+    circuitBreaker.recordFailure("ETH::default"); // 2 failures
 
     const fn = vi.fn().mockResolvedValue("ok");
     await callWithResilience("ETH", fn, { timeoutMs: 5000 });
     // Counter should be reset — need 5 more failures to open
-    circuitBreaker.recordFailure("ETH");
-    circuitBreaker.recordFailure("ETH");
-    circuitBreaker.recordFailure("ETH");
-    expect(circuitBreaker.getState("ETH")).toBe("CLOSED"); // 3 failures, threshold is 5
+    circuitBreaker.recordFailure("ETH::default");
+    circuitBreaker.recordFailure("ETH::default");
+    circuitBreaker.recordFailure("ETH::default");
+    expect(circuitBreaker.getState("ETH::default")).toBe("CLOSED"); // 3 failures, threshold is 5
   });
 
   it("uses default 10s timeout when not specified", async () => {

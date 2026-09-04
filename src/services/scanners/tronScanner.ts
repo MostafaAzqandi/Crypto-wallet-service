@@ -8,14 +8,14 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { CircuitOpenError, circuitBreaker } from "../../config/rpcResilience.js";
+import { CircuitOpenError, callWithFailover } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
 
 export class TronScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TRON";
-  private rpcUrl: string;
+  private rpcUrls: string[];
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
@@ -28,8 +28,8 @@ export class TronScanner implements IBlockchainScanner {
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
-  constructor(rpcUrl: string) {
-    this.rpcUrl = rpcUrl;
+  constructor(rpcUrls: string[]) {
+    this.rpcUrls = rpcUrls;
   }
 
   public async start(): Promise<void> {
@@ -56,6 +56,7 @@ export class TronScanner implements IBlockchainScanner {
           blockchain: this.blockchain,
           startBlock: this.currentBlock,
           resumed: savedCursor !== null,
+          rpcUrls: this.rpcUrls.length,
         },
         "Scanner starting",
       );
@@ -101,33 +102,33 @@ export class TronScanner implements IBlockchainScanner {
     }
   }
 
-  private async tronRpcCall(url: string, body?: any): Promise<any> {
-    if (!circuitBreaker.canExecute("TRON")) {
-      throw new CircuitOpenError("TRON");
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    try {
-      const opts: RequestInit = { signal: controller.signal };
-      if (body) {
-        opts.method = "POST";
-        opts.headers = { "Content-Type": "application/json" };
-        opts.body = JSON.stringify(body);
-      }
-      const res = await fetch(url, opts);
-      const data = await res.json();
-      circuitBreaker.recordSuccess("TRON");
-      return data;
-    } catch (err) {
-      circuitBreaker.recordFailure("TRON");
-      throw err;
-    } finally {
-      clearTimeout(timer);
-    }
+  private async tronRpcCall(path: string, body?: any): Promise<any> {
+    return callWithFailover(
+      "TRON",
+      this.rpcUrls,
+      async (url) => {
+        const fullUrl = `${url}${path}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const opts: RequestInit = { signal: controller.signal };
+          if (body) {
+            opts.method = "POST";
+            opts.headers = { "Content-Type": "application/json" };
+            opts.body = JSON.stringify(body);
+          }
+          const res = await fetch(fullUrl, opts);
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      { timeoutMs: 20_000 },
+    );
   }
 
   private async getLatestBlockNumber(): Promise<number> {
-    const data = await this.tronRpcCall(`${this.rpcUrl}/wallet/getnowblock`);
+    const data = await this.tronRpcCall("/wallet/getnowblock");
     if (!data?.block_header?.raw_data?.number) {
       throw new Error("Invalid block structure returned from TRON RPC");
     }
@@ -232,7 +233,7 @@ export class TronScanner implements IBlockchainScanner {
   }
 
   private async fetchBlock(blockNumber: number): Promise<any> {
-    return this.tronRpcCall(`${this.rpcUrl}/wallet/getblockbynum`, { num: blockNumber });
+    return this.tronRpcCall("/wallet/getblockbynum", { num: blockNumber });
   }
 
   private async processTronTransaction(
@@ -244,10 +245,7 @@ export class TronScanner implements IBlockchainScanner {
     const contract = tx.raw_data?.contract?.[0];
     if (!contract) return;
 
-    // Silently skip failed executions (REVERT/OUT_OF_ENERGY/etc) - this
-    // fires on every non-successful tx in every scanned block, tracked
-    // address or not, so it's not logged; a failed tx never reaches the
-    // isTracked check below regardless.
+    // Silently skip failed executions (REVERT/OUT_OF_ENERGY/etc)
     const executionResult = tx.ret?.[0]?.contractRet;
     if (executionResult !== "SUCCESS") {
       logger.debug({ txID, executionResult, blockNumber }, "TRON transaction execution failed - skipping");

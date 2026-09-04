@@ -152,26 +152,27 @@ const startWorker = async (): Promise<void> => {
 
       if (process.env.ETH_RPC_URL) {
         const urls = parseRpcUrls(process.env.ETH_RPC_URL);
-        scanners.push(new EvmScanner(urls[0], "ETHEREUM", urls));
+        scanners.push(new EvmScanner(urls, "ETHEREUM"));
       }
       if (process.env.BSC_RPC_URL) {
         const urls = parseRpcUrls(process.env.BSC_RPC_URL);
-        scanners.push(new EvmScanner(urls[0], "BSC", urls));
+        scanners.push(new EvmScanner(urls, "BSC"));
       }
       if (process.env.SOLANA_RPC_URL) {
         const urls = parseRpcUrls(process.env.SOLANA_RPC_URL);
-        scanners.push(new SolanaScanner(urls[0]));
+        scanners.push(new SolanaScanner(urls));
       }
       if (process.env.TON_RPC_URL) {
-        scanners.push(new TonScanner(process.env.TON_RPC_URL));
+        const urls = parseRpcUrls(process.env.TON_RPC_URL);
+        scanners.push(new TonScanner(urls));
       }
       if (process.env.BTC_RPC_URL) {
         const urls = parseRpcUrls(process.env.BTC_RPC_URL);
-        scanners.push(new BtcScanner(urls[0]));
+        scanners.push(new BtcScanner(urls));
       }
       if (process.env.TRON_RPC_URL) {
         const urls = parseRpcUrls(process.env.TRON_RPC_URL);
-        scanners.push(new TronScanner(urls[0]));
+        scanners.push(new TronScanner(urls));
       }
 
       logger.info(

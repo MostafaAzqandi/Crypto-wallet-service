@@ -8,7 +8,7 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerLagBlocks, scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { callWithResilience, CircuitOpenError } from "../../config/rpcResilience.js";
+import { callWithFailover, CircuitOpenError } from "../../config/rpcResilience.js";
 
 const ERC20_TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 const BASE_DELAY_MS = 2_000;
@@ -16,8 +16,8 @@ const MAX_DELAY_MS = 60_000;
 
 export class EvmScanner implements IBlockchainScanner {
   public blockchain: Blockchain;
-  private provider: ethers.JsonRpcProvider;
   private rpcUrls: string[];
+  private providers = new Map<string, ethers.JsonRpcProvider>();
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private currentBlock: number = 0;
@@ -30,10 +30,18 @@ export class EvmScanner implements IBlockchainScanner {
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
-  constructor(rpcUrl: string, blockchain: "ETHEREUM" | "BSC", rpcUrls?: string[]) {
-    this.provider = new ethers.JsonRpcProvider(rpcUrl);
+  constructor(rpcUrls: string[], blockchain: "ETHEREUM" | "BSC") {
+    this.rpcUrls = rpcUrls;
     this.blockchain = blockchain;
-    this.rpcUrls = rpcUrls ?? [rpcUrl];
+  }
+
+  private getProvider(url: string): ethers.JsonRpcProvider {
+    let provider = this.providers.get(url);
+    if (!provider) {
+      provider = new ethers.JsonRpcProvider(url);
+      this.providers.set(url, provider);
+    }
+    return provider;
   }
 
   public async start(): Promise<void> {
@@ -48,9 +56,10 @@ export class EvmScanner implements IBlockchainScanner {
 
       // Resume from a persisted cursor if one exists; otherwise start at the chain tip
       const savedCursor = await CursorStore.load(this.blockchain);
-      const latest = await callWithResilience(
+      const latest = await callWithFailover(
         this.blockchain,
-        () => this.provider.getBlockNumber(),
+        this.rpcUrls,
+        (url) => this.getProvider(url).getBlockNumber(),
         { timeoutMs: 10_000 },
       );
       this.currentBlock = savedCursor ?? latest;
@@ -64,6 +73,7 @@ export class EvmScanner implements IBlockchainScanner {
           blockchain: this.blockchain,
           startBlock: this.currentBlock,
           resumed: savedCursor !== null,
+          rpcUrls: this.rpcUrls.length,
         },
         "Scanner starting",
       );
@@ -124,9 +134,10 @@ export class EvmScanner implements IBlockchainScanner {
           this.lastTokenSyncAt = Date.now();
         }
 
-        const latest = await callWithResilience(
+        const latest = await callWithFailover(
           this.blockchain,
-          () => this.provider.getBlockNumber(),
+          this.rpcUrls,
+          (url) => this.getProvider(url).getBlockNumber(),
           { timeoutMs: 10_000 },
         );
 
@@ -148,9 +159,10 @@ export class EvmScanner implements IBlockchainScanner {
         );
         const blocks = await Promise.all(
           blockNumbers.map((n) =>
-            callWithResilience(
+            callWithFailover(
               this.blockchain,
-              () => this.provider.getBlock(n, true),
+              this.rpcUrls,
+              (url) => this.getProvider(url).getBlock(n, true),
               { timeoutMs: 10_000 },
             ),
           ),
@@ -254,15 +266,11 @@ export class EvmScanner implements IBlockchainScanner {
 
     // A plain value transfer was included in this block, but inclusion
     // alone doesn't guarantee it succeeded - verify against the receipt
-    // rather than trusting `getBlock` alone. In practice a value-only
-    // transfer to a plain EOA deposit address (no contract code) is very
-    // unlikely to revert, but this is cheap insurance against edge cases
-    // (a deposit address that later has code deployed to it, unusual
-    // client behavior, etc.) and keeps this path consistent with the
-    // token-transfer path, which already only sees *emitted* events.
-    const receipt = await callWithResilience(
+    // rather than trusting `getBlock` alone.
+    const receipt = await callWithFailover(
       this.blockchain,
-      () => this.provider.getTransactionReceipt(tx.hash),
+      this.rpcUrls,
+      (url) => this.getProvider(url).getTransactionReceipt(tx.hash),
       { timeoutMs: 5_000 },
     );
     if (!receipt || receipt.status !== 1) {
@@ -301,9 +309,7 @@ export class EvmScanner implements IBlockchainScanner {
     // Free-tier RPC providers commonly cap eth_getLogs to a small block
     // range (10 is a frequent limit) even when they're fine with a much
     // larger getBlock batch - so this is deliberately a separate knob from
-    // {CHAIN}_SCAN_BATCH_SIZE, not reused from it. Chunking here means a
-    // larger scan batch size for block-fetching doesn't break log queries
-    // on a provider with a tighter getLogs limit.
+    // {CHAIN}_SCAN_BATCH_SIZE, not reused from it.
     const maxLogsRange =
       Number(process.env[`${this.blockchain}_LOGS_RANGE_LIMIT`]) || 10;
 
@@ -322,14 +328,11 @@ export class EvmScanner implements IBlockchainScanner {
     toBlock: number,
     abiCoder: ethers.AbiCoder,
   ): Promise<void> {
-    // Note: getLogs only ever returns *emitted* events - a reverted
-    // TriggerSmartContract/transfer call never emits its Transfer event,
-    // so this token-deposit path is already immune to the
-    // included-but-reverted class of bug that affects native transfers.
-      const logs = await callWithResilience(
+      const logs = await callWithFailover(
       this.blockchain,
-      () =>
-        this.provider.getLogs({
+      this.rpcUrls,
+      (url) =>
+        this.getProvider(url).getLogs({
           fromBlock,
           toBlock,
           topics: [ERC20_TRANSFER_TOPIC],

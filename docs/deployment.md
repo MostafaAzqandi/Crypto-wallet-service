@@ -71,15 +71,22 @@ npm start
 
 ### Blockchain connectivity
 
+All `*_RPC_URL` variables accept comma-separated lists for multi-URL failover. When multiple URLs are provided, each endpoint gets its own circuit breaker — if one URL fails or its circuit opens, the next URL is tried automatically.
+
 | Variable | Required | Purpose |
 |---|---|---|
-| `BTC_RPC_URL` | Yes (if BTC enabled) | Bitcoin JSON-RPC node URL |
-| `ETH_RPC_URL` | Yes (if ETH enabled) | Ethereum JSON-RPC provider URL |
-| `BSC_RPC_URL` | Yes (if BSC enabled) | BSC JSON-RPC provider URL |
-| `TRON_RPC_URL` | Yes (if TRON enabled) | TRON full-node HTTP API URL |
-| `SOLANA_RPC_URL` | Yes (if Solana enabled) | Solana RPC endpoint |
-| `TON_RPC_URL` | Yes (if TON enabled) | TON API base URL (TonCenter-compatible) |
+| `BTC_RPC_URL` | Yes (if BTC enabled) | Bitcoin JSON-RPC node URL (supports comma-separated failover) |
+| `ETH_RPC_URL` | Yes (if ETH enabled) | Ethereum JSON-RPC provider URL (supports comma-separated failover) |
+| `BSC_RPC_URL` | Yes (if BSC enabled) | BSC JSON-RPC provider URL (supports comma-separated failover) |
+| `TRON_RPC_URL` | Yes (if TRON enabled) | TRON full-node HTTP API URL (supports comma-separated failover) |
+| `SOLANA_RPC_URL` | Yes (if Solana enabled) | Solana RPC endpoint (supports comma-separated failover) |
+| `TON_RPC_URL` | Yes (if TON enabled) | TON API base URL (supports comma-separated failover) |
 | `TONCENTER_API_KEY` | Recommended | API key for the TON RPC provider, to avoid public rate limits |
+
+Example with failover:
+```
+ETH_RPC_URL=https://rpc1.example.com,https://rpc2.example.com,https://rpc3.example.com
+```
 
 ## Monitoring
 

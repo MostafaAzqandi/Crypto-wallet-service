@@ -6,14 +6,14 @@ import { logger } from "../../config/logger.js";
 import { CursorStore } from "./cursorStore.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
-import { CircuitOpenError, circuitBreaker } from "../../config/rpcResilience.js";
+import { CircuitOpenError, callWithFailover } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
-  private tonApiUrl: string;
+  private rpcUrls: string[];
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private errorCount: number = 0;
@@ -26,8 +26,8 @@ export class TonScanner implements IBlockchainScanner {
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
-  constructor(tonApiUrl: string, pollIntervalMs = 5000) {
-    this.tonApiUrl = tonApiUrl;
+  constructor(rpcUrls: string[], pollIntervalMs = 5000) {
+    this.rpcUrls = rpcUrls;
     this.pollIntervalMs = pollIntervalMs;
   }
 
@@ -39,7 +39,7 @@ export class TonScanner implements IBlockchainScanner {
     try {
       await this.syncSupportedTokens();
       this.lastTokenSyncAt = Date.now();
-      logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      logger.info({ blockchain: this.blockchain, rpcUrls: this.rpcUrls.length }, "Scanner starting");
       scannerStatus.set({ blockchain: this.blockchain }, 1);
       this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
@@ -152,28 +152,28 @@ export class TonScanner implements IBlockchainScanner {
         ...(paginationHash && { hash: paginationHash }),
       });
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15_000);
-      let response: Response;
-      try {
-        if (!circuitBreaker.canExecute("TON")) {
-          throw new CircuitOpenError("TON");
-        }
-        response = await fetch(
-          `${this.tonApiUrl}/getTransactions?${params}`,
-          {
-            headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
-            signal: controller.signal,
-          },
-        );
-        circuitBreaker.recordSuccess("TON");
-      } catch (err) {
-        circuitBreaker.recordFailure("TON");
-        throw err;
-      } finally {
-        clearTimeout(timer);
-      }
-      const resData: any = await response.json();
+      const query = params.toString();
+      const resData: any = await callWithFailover(
+        "TON",
+        this.rpcUrls,
+        async (url) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15_000);
+          try {
+            const response = await fetch(
+              `${url}/getTransactions?${query}`,
+              {
+                headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+                signal: controller.signal,
+              },
+            );
+            return await response.json();
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        { timeoutMs: 20_000 },
+      );
 
       if (!resData.ok || !resData.result) {
         logger.warn(
@@ -263,11 +263,7 @@ export class TonScanner implements IBlockchainScanner {
 
   /**
    * Decodes a TON text comment from a single message's msg_data, per TON's
-   * 4-byte-opcode-prefixed text convention. Shared by both the top-level
-   * envelope (native deposits) and individual out_msgs (Jetton transfers) -
-   * a Jetton transfer notification's own comment lives on the specific
-   * out_msg carrying the transfer, not on the always-empty top-level
-   * in_msg that merely signals "this is a Jetton notification."
+   * 4-byte-opcode-prefixed text convention.
    */
   private extractMemoFromMessage(msg: any): string | undefined {
     const rawBase64 = msg?.msg_data?.text;
@@ -305,12 +301,6 @@ export class TonScanner implements IBlockchainScanner {
       if (!tokenConfig) continue;
 
       if (msg.destination === address && Number(msg.value) > 0) {
-        // The top-level in_msg comment is empty by construction for Jetton
-        // transfer notifications - that emptiness is literally the signal
-        // that routed us into this branch. The real user-supplied comment,
-        // if any, lives on this specific out_msg's own payload instead.
-        // envelopeMemo is kept only as a defensive fallback; in practice
-        // it will always be undefined for this code path.
         const memo =
           this.extractMemoFromMessage(msg) ?? envelopeMemo ?? undefined;
 

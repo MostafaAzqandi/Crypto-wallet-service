@@ -134,6 +134,9 @@ describe("SweeperEngine.sweepTonDeposit (no chain library involved - pure bookke
 describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regression coverage)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    SweeperEngine.providerCache.clear();
+    SweeperEngine.connectionCache.clear();
+    SweeperEngine.tronWebCache.clear();
     process.env.ETH_RPC_URL = "http://fake-eth-rpc";
     process.env.HOT_WALLET_ADDRESS_ETHEREUM = "0xHOTWALLET";
     process.env.VAULT_SERVICE_URL = "http://fake-vault";

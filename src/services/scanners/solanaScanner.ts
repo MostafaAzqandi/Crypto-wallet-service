@@ -7,7 +7,7 @@ import { logger } from "../../config/logger.js";
 import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
 import { paginateSignaturesUntilCursor } from "./solanaSignaturePaginator.js";
-import { callWithResilience, CircuitOpenError } from "../../config/rpcResilience.js";
+import { callWithFailover, CircuitOpenError } from "../../config/rpcResilience.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
@@ -22,7 +22,8 @@ const MAX_SIGNATURE_PAGES = 50;
 
 export class SolanaScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "SOLANA";
-  private connection: Connection;
+  private rpcUrls: string[];
+  private connections = new Map<string, Connection>();
   private isRunning: boolean = false;
   private hasError: boolean = false;
   private errorCount: number = 0;
@@ -34,9 +35,18 @@ export class SolanaScanner implements IBlockchainScanner {
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
 
-  constructor(rpcUrl: string, pollIntervalMs = 5000) {
-    this.connection = new Connection(rpcUrl, "confirmed");
+  constructor(rpcUrls: string[], pollIntervalMs = 5000) {
+    this.rpcUrls = rpcUrls;
     this.pollIntervalMs = pollIntervalMs;
+  }
+
+  private getConnection(url: string): Connection {
+    let conn = this.connections.get(url);
+    if (!conn) {
+      conn = new Connection(url, "confirmed");
+      this.connections.set(url, conn);
+    }
+    return conn;
   }
 
   public async start(): Promise<void> {
@@ -47,7 +57,7 @@ export class SolanaScanner implements IBlockchainScanner {
     try {
       await this.syncSupportedTokens();
       this.lastTokenSyncAt = Date.now();
-      logger.info({ blockchain: this.blockchain }, "Scanner starting");
+      logger.info({ blockchain: this.blockchain, rpcUrls: this.rpcUrls.length }, "Scanner starting");
       scannerStatus.set({ blockchain: this.blockchain }, 1);
       this.loop().catch((err) => logger.error({ err, blockchain: this.blockchain }, "Scanner loop crashed"));
     } catch (err) {
@@ -147,13 +157,6 @@ export class SolanaScanner implements IBlockchainScanner {
    * Pages backward from the chain tip using `before`, accumulating pages
    * until either the previously-saved cursor signature is found in a batch
    * or there's no more history to page through.
-   *
-   * Previously this made a single call with `{ until: lastSeenSig, limit:
-   * 10 } and saved `signatures[0]` (the newest) as the new cursor
-   * regardless of whether `until` was actually reached. If more than 10
-   * transactions landed on an address between poll cycles, everything
-   * older than the 10th result was permanently skipped - the cursor moved
-   * past them with no path back.
    */
   private async processAccountSignatures(address: string): Promise<void> {
     const pubkey = new PublicKey(address);
@@ -163,9 +166,10 @@ export class SolanaScanner implements IBlockchainScanner {
 
     const { signatures: allSignatures, reachedCursor } =
       await paginateSignaturesUntilCursor(
-        (options) => callWithResilience(
+        (options) => callWithFailover(
           "SOLANA",
-          () => this.connection.getSignaturesForAddress(pubkey, options),
+          this.rpcUrls,
+          (url) => this.getConnection(url).getSignaturesForAddress(pubkey, options),
           { timeoutMs: 15_000 },
         ),
         lastSeenSig,
@@ -183,9 +187,10 @@ export class SolanaScanner implements IBlockchainScanner {
     if (allSignatures.length === 0) return;
 
     for (const sigInfo of [...allSignatures].reverse()) {
-      const tx = await callWithResilience(
+      const tx = await callWithFailover(
         "SOLANA",
-        () => this.connection.getParsedTransaction(sigInfo.signature, {
+        this.rpcUrls,
+        (url) => this.getConnection(url).getParsedTransaction(sigInfo.signature, {
           maxSupportedTransactionVersion: 0,
           commitment: "confirmed",
         }),
@@ -247,9 +252,6 @@ export class SolanaScanner implements IBlockchainScanner {
   /**
    * Formats a raw integer token amount into an exact decimal string using
    * BigInt arithmetic throughout - no float conversion at any point.
-   * `Number(netChange) / Math.pow(10, decimals)` silently loses precision
-   * once the raw amount exceeds Number.MAX_SAFE_INTEGER (2^53-1), which is
-   * well within range for realistic deposits of higher-decimal SPL tokens.
    */
   private formatTokenAmount(rawAmount: bigint, decimals: number): string {
     const isNegative = rawAmount < 0n;

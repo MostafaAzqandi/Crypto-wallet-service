@@ -8,10 +8,47 @@ import { NotificationService } from "./notificationService.js";
 import { SweepDispatcher } from "./sweepDispatcher.js";
 import { logger } from "../config/logger.js";
 import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
-import { callWithResilience } from "../config/rpcResilience.js";
+import { callWithFailover, parseRpcUrls } from "../config/rpcResilience.js";
+
+function getRpcUrls(envVar: string): string[] {
+  const raw = process.env[envVar];
+  return raw ? parseRpcUrls(raw) : [];
+}
+
+function getEvmProvider(url: string): ethers.JsonRpcProvider {
+  const key = `confirm::evm::${url}`;
+  let provider = ConfirmationTracker.providerCache.get(key);
+  if (!provider) {
+    provider = new ethers.JsonRpcProvider(url);
+    ConfirmationTracker.providerCache.set(key, provider);
+  }
+  return provider;
+}
+
+function getSolanaConnection(url: string): Connection {
+  const key = `confirm::solana::${url}`;
+  let conn = ConfirmationTracker.connectionCache.get(key);
+  if (!conn) {
+    conn = new Connection(url, "confirmed");
+    ConfirmationTracker.connectionCache.set(key, conn);
+  }
+  return conn;
+}
+
+function getTronWeb(url: string): InstanceType<typeof TronWeb> {
+  const key = `confirm::tron::${url}`;
+  let tw = ConfirmationTracker.tronWebCache.get(key);
+  if (!tw) {
+    tw = new TronWeb({ fullHost: url });
+    ConfirmationTracker.tronWebCache.set(key, tw);
+  }
+  return tw;
+}
 
 export class ConfirmationTracker {
-  private static providerCache = new Map<string, ethers.JsonRpcProvider>();
+  static providerCache = new Map<string, ethers.JsonRpcProvider>();
+  static connectionCache = new Map<string, Connection>();
+  static tronWebCache = new Map<string, InstanceType<typeof TronWeb>>();
   private isRunning = false;
   private intervalMs: number;
 
@@ -89,20 +126,15 @@ export class ConfirmationTracker {
     blockchain: "ETHEREUM" | "BSC",
     txs: any[],
   ): Promise<void> {
-    const rpcUrl =
-      blockchain === "ETHEREUM"
-        ? process.env.ETH_RPC_URL
-        : process.env.BSC_RPC_URL;
-    if (!rpcUrl) return;
+    const rpcUrls = getRpcUrls(
+      blockchain === "ETHEREUM" ? "ETH_RPC_URL" : "BSC_RPC_URL",
+    );
+    if (rpcUrls.length === 0) return;
 
-    let provider = ConfirmationTracker.providerCache.get(blockchain);
-    if (!provider) {
-      provider = new ethers.JsonRpcProvider(rpcUrl);
-      ConfirmationTracker.providerCache.set(blockchain, provider);
-    }
-    const currentBlock = await callWithResilience(
+    const currentBlock = await callWithFailover(
       blockchain,
-      () => provider.getBlockNumber(),
+      rpcUrls,
+      (url) => getEvmProvider(url).getBlockNumber(),
       { timeoutMs: 10_000 },
     );
     const required = REQUIRED_CONFIRMATIONS[blockchain];
@@ -118,9 +150,10 @@ export class ConfirmationTracker {
 
       // Re-verify on-chain before trusting block-depth alone - cheap
       // insurance against a reorg that replaced this tx.
-      const receipt = await callWithResilience(
+      const receipt = await callWithFailover(
         blockchain,
-        () => provider.getTransactionReceipt(tx.txHash),
+        rpcUrls,
+        (url) => getEvmProvider(url).getTransactionReceipt(tx.txHash),
         { timeoutMs: 10_000 },
       );
       if (!receipt || receipt.status !== 1) {
@@ -143,12 +176,12 @@ export class ConfirmationTracker {
   }
 
   private async checkBitcoinConfirmations(txs: any[]): Promise<void> {
-    const rpcUrl = process.env.BTC_RPC_URL;
-    if (!rpcUrl) return;
+    const rpcUrls = getRpcUrls("BTC_RPC_URL");
+    if (rpcUrls.length === 0) return;
 
     const call = async (method: string, params: unknown[]) => {
-      return callWithResilience("BITCOIN", async () => {
-        const res = await fetch(rpcUrl, {
+      return callWithFailover("BITCOIN", rpcUrls, async (url) => {
+        const res = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ jsonrpc: "2.0", id: "confirm", method, params }),
@@ -193,11 +226,10 @@ export class ConfirmationTracker {
   }
 
   private async checkTronConfirmations(txs: any[]): Promise<void> {
-    const rpcUrl = process.env.TRON_RPC_URL;
-    if (!rpcUrl) return;
+    const rpcUrls = getRpcUrls("TRON_RPC_URL");
+    if (rpcUrls.length === 0) return;
 
-    const tronWeb = new TronWeb({ fullHost: rpcUrl });
-    const nowBlock = await callWithResilience("TRON", () => tronWeb.trx.getCurrentBlock(), { timeoutMs: 15_000 });
+    const nowBlock = await callWithFailover("TRON", rpcUrls, (url) => getTronWeb(url).trx.getCurrentBlock(), { timeoutMs: 15_000 });
     const currentBlock = nowBlock.block_header.raw_data.number;
     const required = REQUIRED_CONFIRMATIONS.TRON;
 
@@ -210,7 +242,7 @@ export class ConfirmationTracker {
         continue;
       }
 
-      const info = await callWithResilience("TRON", () => tronWeb.trx.getTransactionInfo(tx.txHash), { timeoutMs: 15_000 });
+      const info = await callWithFailover("TRON", rpcUrls, (url) => getTronWeb(url).trx.getTransactionInfo(tx.txHash), { timeoutMs: 15_000 });
       if (!info || info.result === "FAILED") {
         logger.warn(
           { txHash: tx.txHash },
@@ -231,10 +263,8 @@ export class ConfirmationTracker {
   }
 
   private async checkSolanaConfirmations(txs: any[]): Promise<void> {
-    const rpcUrl = process.env.SOLANA_RPC_URL;
-    if (!rpcUrl) return;
-
-    const connection = new Connection(rpcUrl, "confirmed");
+    const rpcUrls = getRpcUrls("SOLANA_RPC_URL");
+    if (rpcUrls.length === 0) return;
 
     // Filter out anything that isn't shaped like a real Solana signature -
     // one malformed entry throws for the entire batch otherwise.
@@ -256,9 +286,10 @@ export class ConfirmationTracker {
 
     let statuses;
     try {
-      const result = await callWithResilience(
+      const result = await callWithFailover(
         "SOLANA",
-        () => connection.getSignatureStatuses(validTxs.map((tx) => tx.txHash)),
+        rpcUrls,
+        (url) => getSolanaConnection(url).getSignatureStatuses(validTxs.map((tx) => tx.txHash)),
         { timeoutMs: 20_000 },
       );
       statuses = result.value;
@@ -272,9 +303,10 @@ export class ConfirmationTracker {
       statuses = [];
       for (const tx of validTxs) {
         try {
-          const single = await callWithResilience(
+          const single = await callWithFailover(
             "SOLANA",
-            () => connection.getSignatureStatuses([tx.txHash]),
+            rpcUrls,
+            (url) => getSolanaConnection(url).getSignatureStatuses([tx.txHash]),
             { timeoutMs: 20_000 },
           );
           statuses.push(single.value[0]);
@@ -322,29 +354,36 @@ export class ConfirmationTracker {
   }
 
   private async checkTonConfirmations(txs: any[]): Promise<void> {
-    const rpcUrl = process.env.TON_RPC_URL;
-    if (!rpcUrl) return;
+    const rpcUrls = getRpcUrls("TON_RPC_URL");
+    if (rpcUrls.length === 0) return;
 
     for (const tx of txs) {
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15_000);
-        let response: Response;
-        try {
-          const params = new URLSearchParams({
-            address: tx.address,
-            limit: "1",
-            hash: tx.txHash,
-          });
-          response = await fetch(`${rpcUrl}/getTransactions?${params}`, {
-            headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
-            signal: controller.signal,
-          });
-        } finally {
-          clearTimeout(timer);
-        }
+        const params = new URLSearchParams({
+          address: tx.address,
+          limit: "1",
+          hash: tx.txHash,
+        });
+        const query = params.toString();
+        const resData: any = await callWithFailover(
+          "TON",
+          rpcUrls,
+          async (url) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15_000);
+            try {
+              const response = await fetch(`${url}/getTransactions?${query}`, {
+                headers: { "X-API-Key": process.env.TONCENTER_API_KEY || "" },
+                signal: controller.signal,
+              });
+              return await response.json();
+            } finally {
+              clearTimeout(timer);
+            }
+          },
+          { timeoutMs: 20_000 },
+        );
 
-        const resData: any = await response.json();
         if (!resData.ok || !resData.result || resData.result.length === 0) {
           logger.warn(
             { txHash: tx.txHash, address: tx.address },

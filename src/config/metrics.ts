@@ -60,7 +60,7 @@ export const seedingGasStuckGauge = new Gauge({
 export const rpcCircuitBreakerState = new Gauge({
   name: "rpc_circuit_breaker_state",
   help: "Circuit breaker state: 0=closed, 1=open, 2=half_open",
-  labelNames: ["blockchain"],
+  labelNames: ["blockchain", "url"],
   registers: [metricsRegistry],
 });
 
