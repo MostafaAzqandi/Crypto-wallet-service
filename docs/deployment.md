@@ -88,6 +88,23 @@ Example with failover:
 ETH_RPC_URL=https://rpc1.example.com,https://rpc2.example.com,https://rpc3.example.com
 ```
 
+### RPC rate-limit tuning
+
+If you're on a free-tier provider (Alchemy, Infura, etc.) that enforces compute-units-per-second limits, the scanner may hit rate errors. Tune these per-chain:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `{CHAIN}_SCAN_BATCH_SIZE` | 10 | Number of blocks fetched per scan cycle |
+| `{CHAIN}_RPC_PACE_MS` | 200 | Delay (ms) between each RPC call within a batch — increase if you hit rate limits |
+
+For Alchemy free tier (10 CUPS), a good starting point:
+```
+ETH_SCAN_BATCH_SIZE=5
+ETH_RPC_PACE_MS=300
+BSC_SCAN_BATCH_SIZE=10
+BSC_RPC_PACE_MS=200
+```
+
 ## Monitoring
 
 A local Prometheus + Grafana stack lives in `monitoring/` (`docker-compose.yml`, `prometheus.yml`):

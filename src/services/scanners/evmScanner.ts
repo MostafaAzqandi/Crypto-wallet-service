@@ -126,6 +126,8 @@ export class EvmScanner implements IBlockchainScanner {
     const abiCoder = ethers.AbiCoder.defaultAbiCoder();
     const batchSize =
       Number(process.env[`${this.blockchain}_SCAN_BATCH_SIZE`]) || 10;
+    const paceDelayMs =
+      Number(process.env[`${this.blockchain}_RPC_PACE_MS`]) || 200;
 
     while (this.isRunning) {
       try {
@@ -152,21 +154,25 @@ export class EvmScanner implements IBlockchainScanner {
           Math.max(0, latest - this.currentBlock),
         );
 
-        // Fetch the whole batch's blocks concurrently, not sequentially
+        // Fetch blocks sequentially with pacing to stay within RPC rate limits.
+        // Promise.all fired N requests simultaneously which blew compute-unit
+        // quotas on free-tier providers (e.g. Alchemy 10 CUPS).
         const blockNumbers = Array.from(
           { length: toBlock - this.currentBlock + 1 },
           (_, i) => this.currentBlock + i,
         );
-        const blocks = await Promise.all(
-          blockNumbers.map((n) =>
-            callWithFailover(
+        const blocks: (Awaited<ReturnType<ethers.JsonRpcProvider["getBlock"]>> | null)[] = [];
+        for (let i = 0; i < blockNumbers.length; i++) {
+          if (i > 0) await new Promise((r) => setTimeout(r, paceDelayMs));
+          blocks.push(
+            await callWithFailover(
               this.blockchain,
               this.rpcUrls,
-              (url) => this.getProvider(url).getBlock(n, true),
+              (url) => this.getProvider(url).getBlock(blockNumbers[i], true),
               { timeoutMs: 10_000 },
             ),
-          ),
-        );
+          );
+        }
 
         // Verify parent hash chain integrity after concurrent block fetch
         for (let i = 1; i < blocks.length; i++) {
@@ -312,12 +318,17 @@ export class EvmScanner implements IBlockchainScanner {
     // {CHAIN}_SCAN_BATCH_SIZE, not reused from it.
     const maxLogsRange =
       Number(process.env[`${this.blockchain}_LOGS_RANGE_LIMIT`]) || 10;
+    const paceDelayMs =
+      Number(process.env[`${this.blockchain}_RPC_PACE_MS`]) || 200;
 
+    let firstChunk = true;
     for (
       let chunkStart = fromBlock;
       chunkStart <= toBlock;
       chunkStart += maxLogsRange
     ) {
+      if (!firstChunk) await new Promise((r) => setTimeout(r, paceDelayMs));
+      firstChunk = false;
       const chunkEnd = Math.min(chunkStart + maxLogsRange - 1, toBlock);
       await this.fetchAndProcessTokenLogs(chunkStart, chunkEnd, abiCoder);
     }
