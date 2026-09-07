@@ -31,14 +31,35 @@ vi.mock("../../src/services/depositService.js", () => ({
 import { TonScanner } from "../../src/services/scanners/tonScanner.js";
 import { DepositService } from "../../src/services/depositService.js";
 
+const JETTON_WALLET = "EQJettonWalletAddress";
+const USER_ADDRESS = "EQUserMasterSharedAddress";
+
 function encodeComment(text: string): string {
   const opcode = Buffer.alloc(4);
   const body = Buffer.from(text, "utf-8");
   return Buffer.concat([opcode, body]).toString("base64");
 }
 
-const JETTON_MASTER = "EQJettonMasterAddress";
-const USER_ADDRESS = "EQUserMasterSharedAddress";
+function encodeJettonNotification(amount: bigint, memoText?: string): string {
+  const JETTON_NOTIFICATION_OPCODE = 0x7362d09c;
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(JETTON_NOTIFICATION_OPCODE, 0);
+
+  // uint128 big-endian
+  const amountBuf = Buffer.alloc(16);
+  for (let i = 15; i >= 0; i--) {
+    amountBuf[i] = Number(amount & 0xffn);
+    amount >>= 8n;
+  }
+
+  const parts: Buffer[] = [header, amountBuf];
+  if (memoText) {
+    const memoOpcode = Buffer.alloc(4); // 0x00000000 = text comment
+    parts.push(memoOpcode);
+    parts.push(Buffer.from(memoText, "utf-8"));
+  }
+  return Buffer.concat(parts).toString("base64");
+}
 
 describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
   const scanner = new TonScanner("http://fake-ton-api");
@@ -46,22 +67,21 @@ describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     (scanner as any).supportedTokens = new Map([
-      [JETTON_MASTER, { symbol: "USDT", decimals: 6 }],
+      [JETTON_WALLET, { symbol: "USDT", decimals: 6 }],
     ]);
   });
 
-  it("ingests a Jetton deposit whose out_msg carries a real comment", async () => {
+  it("ingests a Jetton deposit from in_msg notification with real comment", async () => {
     const tonTx = {
       transaction_id: { hash: "txhash1" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: JETTON_MASTER,
-          destination: USER_ADDRESS,
-          value: "5000000",
-          msg_data: { text: encodeComment("482013") },
-        },
-      ],
+      in_msg: {
+        source: JETTON_WALLET,
+        destination: USER_ADDRESS,
+        value: "100000",
+        body: encodeJettonNotification(5000000n, "482013"),
+        msg_data: {},
+      },
+      out_msgs: [],
     };
 
     await (scanner as any).parseJettonTransfersIfPresent(
@@ -84,18 +104,17 @@ describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
     );
   });
 
-  it("skips (does not ingest) a Jetton transfer with no comment anywhere", async () => {
+  it("skips when in_msg source is not a configured Jetton wallet", async () => {
     const tonTx = {
       transaction_id: { hash: "txhash2" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: JETTON_MASTER,
-          destination: USER_ADDRESS,
-          value: "1000000",
-          msg_data: { text: "" },
-        },
-      ],
+      in_msg: {
+        source: "EQSomeUnrelatedContract",
+        destination: USER_ADDRESS,
+        value: "1000000",
+        body: encodeJettonNotification(1000000n, "123456"),
+        msg_data: {},
+      },
+      out_msgs: [],
     };
 
     await (scanner as any).parseJettonTransfersIfPresent(
@@ -108,18 +127,17 @@ describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
     expect(DepositService.processDeposit).not.toHaveBeenCalled();
   });
 
-  it("ignores an out_msg from a source that isn't a configured Jetton contract", async () => {
+  it("skips when the in_msg has no memo and no envelopeMemo", async () => {
     const tonTx = {
       transaction_id: { hash: "txhash3" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: "EQSomeUnrelatedContract",
-          destination: USER_ADDRESS,
-          value: "1000000",
-          msg_data: { text: encodeComment("123456") },
-        },
-      ],
+      in_msg: {
+        source: JETTON_WALLET,
+        destination: USER_ADDRESS,
+        value: "100000",
+        body: encodeJettonNotification(1000000n),
+        msg_data: {},
+      },
+      out_msgs: [],
     };
 
     await (scanner as any).parseJettonTransfersIfPresent(
@@ -132,71 +150,30 @@ describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
     expect(DepositService.processDeposit).not.toHaveBeenCalled();
   });
 
-  it("assigns logIndex from the out_msg's position when multiple transfers land in one tx", async () => {
+  it("falls back to envelopeMemo when the notification body has no comment", async () => {
     const tonTx = {
       transaction_id: { hash: "txhash4" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: "EQSomeUnrelatedContract", // index 0 - filtered out, doesn't consume a processDeposit call
-          destination: USER_ADDRESS,
-          value: "1000000",
-          msg_data: { text: encodeComment("999999") },
-        },
-        {
-          source: JETTON_MASTER, // index 1 - the real deposit
-          destination: USER_ADDRESS,
-          value: "2000000",
-          msg_data: { text: encodeComment("482013") },
-        },
-      ],
+      in_msg: {
+        source: JETTON_WALLET,
+        destination: USER_ADDRESS,
+        value: "100000",
+        body: encodeJettonNotification(3000000n),
+        msg_data: {},
+      },
+      out_msgs: [],
     };
 
     await (scanner as any).parseJettonTransfersIfPresent(
       USER_ADDRESS,
       tonTx,
       "txhash4",
-      undefined,
+      "482013",
     );
 
-    expect(DepositService.processDeposit).toHaveBeenCalledTimes(1);
     expect(DepositService.processDeposit).toHaveBeenCalledWith(
       "TON",
       USER_ADDRESS,
       "txhash4",
-      "2",
-      "USDT",
-      1,
-      undefined,
-      "482013",
-    );
-  });
-
-  it("falls back to envelopeMemo when the out_msg itself has no comment", async () => {
-    const tonTx = {
-      transaction_id: { hash: "txhash5" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: JETTON_MASTER,
-          destination: USER_ADDRESS,
-          value: "3000000",
-          msg_data: { text: "" },
-        },
-      ],
-    };
-
-    await (scanner as any).parseJettonTransfersIfPresent(
-      USER_ADDRESS,
-      tonTx,
-      "txhash5",
-      "482013",
-    );
-
-    expect(DepositService.processDeposit).toHaveBeenCalledWith(
-      "TON",
-      USER_ADDRESS,
-      "txhash5",
       "3",
       "USDT",
       0,
@@ -205,25 +182,24 @@ describe("TonScanner - Jetton memo extraction (audit bug #11)", () => {
     );
   });
 
-  it("does not ingest a zero-value out_msg even when other fields look valid", async () => {
+  it("skips when the notification body is too short", async () => {
     const tonTx = {
-      transaction_id: { hash: "txhash6" },
-      in_msg: { value: "0", msg_data: { text: "" } },
-      out_msgs: [
-        {
-          source: JETTON_MASTER,
-          destination: USER_ADDRESS,
-          value: "0", // TonCenter returns amounts as strings - "0" is truthy in JS
-          msg_data: { text: encodeComment("482013") },
-        },
-      ],
+      transaction_id: { hash: "txhash5" },
+      in_msg: {
+        source: JETTON_WALLET,
+        destination: USER_ADDRESS,
+        value: "100000",
+        body: Buffer.from([0x00, 0x01]).toString("base64"), // too short
+        msg_data: {},
+      },
+      out_msgs: [],
     };
 
     await (scanner as any).parseJettonTransfersIfPresent(
       USER_ADDRESS,
       tonTx,
-      "txhash6",
-      undefined,
+      "txhash5",
+      "482013",
     );
 
     expect(DepositService.processDeposit).not.toHaveBeenCalled();

@@ -143,7 +143,6 @@ async function seedDatabase(): Promise<void> {
   } finally {
     await mongoose.disconnect();
     logger.info("Database connection closed");
-    process.exit();
   }
 }
 

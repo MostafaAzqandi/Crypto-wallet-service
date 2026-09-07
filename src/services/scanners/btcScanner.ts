@@ -211,7 +211,7 @@ export class BtcScanner implements IBlockchainScanner {
 
         if (nativeConfig) {
           // BTC JSON-RPC returns amounts directly in BTC (not Satoshis)
-          const amount = vout.value.toString();
+          const amount = vout.value.toFixed(8);
 
           // Offload validation, creation, and webhook execution to DepositService
           // We use output index vout.n as logIndex to allow multiple UTXO outputs to same user in one Tx

@@ -7,8 +7,19 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
 
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  // Pad or truncate both buffers to the length of the provided key.
+  // This ensures the comparison always takes the same amount of time,
+  // preventing a timing side-channel that reveals the expected key length.
+  const expectedLen = Math.max(bufA.length, bufB.length);
+  const paddedA = Buffer.alloc(expectedLen);
+  const paddedB = Buffer.alloc(expectedLen);
+  bufA.copy(paddedA);
+  bufB.copy(paddedB);
+
+  const match = crypto.timingSafeEqual(paddedA, paddedB);
+  // Also verify lengths match (padded comparison alone would pass for
+  // "shortkey" vs "shortkey\0\0\0")
+  return match && bufA.length === bufB.length;
 }
 
 /**

@@ -158,7 +158,9 @@ export async function callWithResilience<T>(
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        circuitBreaker.recordFailure(key);
+        // Don't record timeout as a circuit breaker failure — timeouts are
+        // expected and handled by the caller (failover/retry). Only actual
+        // RPC errors (connection refused, server errors) should trip the breaker.
         reject(new Error(`RPC call timed out after ${timeoutMs}ms`));
       }
     }, timeoutMs);
@@ -215,7 +217,8 @@ export async function callWithFailover<T>(
         const timer = setTimeout(() => {
           if (!settled) {
             settled = true;
-            circuitBreaker.recordFailure(key);
+            // Don't record timeout as circuit breaker failure — timeouts are
+            // expected and handled by failover to the next URL.
             reject(new Error(`RPC call to ${url} timed out after ${timeoutMs}ms`));
           }
         }, timeoutMs);

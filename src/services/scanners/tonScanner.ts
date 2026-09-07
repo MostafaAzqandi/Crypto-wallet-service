@@ -256,7 +256,7 @@ export class TonScanner implements IBlockchainScanner {
     }
 
     // 2. Check Jetton Transfers (Checking the payload trigger)
-    if (tonTx.in_msg && !tonTx.in_msg.msg_data?.text) {
+    if (tonTx.in_msg) {
       await this.parseJettonTransfersIfPresent(address, tonTx, txHash, memo);
     }
   }
@@ -292,44 +292,79 @@ export class TonScanner implements IBlockchainScanner {
     txHash: string,
     envelopeMemo: string | undefined,
   ): Promise<void> {
-    const outMsgs = tonTx.out_msgs || [];
-    for (let msgIndex = 0; msgIndex < outMsgs.length; msgIndex++) {
-      const msg = outMsgs[msgIndex];
-      const sourceAddress = msg.source;
+    // Jetton notifications arrive as incoming messages (in_msg), not outgoing.
+    // The recipient's Jetton wallet contract sends a notification (opcode 0x7362d09c)
+    // to the recipient's address after a transfer.
+    const inMsg = tonTx.in_msg;
+    if (!inMsg?.source) return;
 
-      const tokenConfig = this.supportedTokens.get(sourceAddress);
-      if (!tokenConfig) continue;
+    const tokenConfig = this.supportedTokens.get(inMsg.source);
+    if (!tokenConfig) return;
 
-      if (msg.destination === address && Number(msg.value) > 0) {
-        const memo =
-          this.extractMemoFromMessage(msg) ?? envelopeMemo ?? undefined;
+    // Extract Jetton token amount from notification body.
+    // Body format: 4-byte opcode (0x7362d09c) + 16-byte uint128 big-endian amount
+    // Optional: comment payload after the amount (4-byte 0x00000000 opcode + text)
+    const bodyBase64 = inMsg.body;
+    if (!bodyBase64) {
+      logger.warn({ address, txHash }, "TON Jetton notification has no body - skipping");
+      return;
+    }
 
-        if (!memo) {
-          logger.warn(
-            { address, txHash, sourceAddress },
-            "TON Jetton deposit has no memo on the transfer message - cannot attribute to a user, skipping",
-          );
-          continue;
-        }
+    const body = Buffer.from(bodyBase64, "base64");
+    if (body.length < 20) {
+      logger.warn({ address, txHash, bodyLength: body.length }, "TON Jetton notification body too short - skipping");
+      return;
+    }
 
-        const valueBigInt = BigInt(msg.value);
-        const jettonDivisor = 10n ** BigInt(tokenConfig.decimals);
-        const jettonWhole = valueBigInt / jettonDivisor;
-        const jettonFraction = valueBigInt % jettonDivisor;
-        const jettonFractionStr = jettonFraction.toString().padStart(tokenConfig.decimals, "0").replace(/0+$/, "");
-        const amount = jettonFractionStr.length > 0 ? `${jettonWhole}.${jettonFractionStr}` : jettonWhole.toString();
+    // Verify Jetton notification opcode (0x7362d09c)
+    const opcode = body.readUInt32BE(0);
+    if (opcode !== 0x7362d09c) {
+      logger.debug({ address, txHash, opcode: opcode.toString(16) }, "Not a Jetton notification - skipping");
+      return;
+    }
 
-        await DepositService.processDeposit(
-          this.blockchain,
-          address,
-          txHash,
-          amount,
-          tokenConfig.symbol,
-          msgIndex,
-          undefined,
-          memo,
-        );
+    // Read the 16-byte (128-bit) Jetton amount starting at offset 4 (after opcode)
+    let jettonAmount = 0n;
+    for (let i = 4; i < 20; i++) {
+      jettonAmount = (jettonAmount << 8n) | BigInt(body[i]);
+    }
+
+    // Try to extract memo from the body after the amount, then fall back
+    // to msg_data.text, then to envelopeMemo.
+    let memo: string | undefined;
+    if (body.length > 20) {
+      // There's data after the amount — check for a comment opcode (0x00000000)
+      const afterAmount = body.subarray(20);
+      if (afterAmount.length >= 4 && afterAmount.readUInt32BE(0) === 0) {
+        const text = afterAmount.subarray(4).toString("utf-8").trim();
+        if (text.length > 0) memo = text;
       }
     }
+    memo = memo ?? this.extractMemoFromMessage(inMsg) ?? envelopeMemo ?? undefined;
+
+    if (!memo) {
+      logger.warn(
+        { address, txHash, jettonWallet: inMsg.source },
+        "TON Jetton deposit has no memo - cannot attribute to a user, skipping",
+      );
+      return;
+    }
+
+    const jettonDivisor = 10n ** BigInt(tokenConfig.decimals);
+    const jettonWhole = jettonAmount / jettonDivisor;
+    const jettonFraction = jettonAmount % jettonDivisor;
+    const jettonFractionStr = jettonFraction.toString().padStart(tokenConfig.decimals, "0").replace(/0+$/, "");
+    const amount = jettonFractionStr.length > 0 ? `${jettonWhole}.${jettonFractionStr}` : jettonWhole.toString();
+
+    await DepositService.processDeposit(
+      this.blockchain,
+      address,
+      txHash,
+      amount,
+      tokenConfig.symbol,
+      0, // msgIndex - incoming notification
+      undefined,
+      memo,
+    );
   }
 }

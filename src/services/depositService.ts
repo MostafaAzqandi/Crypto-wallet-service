@@ -34,6 +34,17 @@ export class DepositService {
       ? address.toLowerCase().trim()
       : address.trim();
 
+    // Validate amount: must be a non-negative finite number string.
+    // Prevents NaN/Infinity from scanners bypassing sweep thresholds.
+    const parsedAmount = parseFloat(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+      logger.warn(
+        { blockchain, txHash, amount, asset },
+        "Deposit rejected: invalid amount",
+      );
+      return;
+    }
+
     try {
       // Verify recipient wallet exists in our system.
       // For memo-based chains (TON), the address alone is shared across every

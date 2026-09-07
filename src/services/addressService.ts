@@ -108,8 +108,9 @@ export class AddressService {
     // Step 1: Derive EVM address safely
     const evmAddress = this.generateEVMAddress(xpub, index);
 
-    // Step 2: Prepend Tron's Mainnet network byte '41' and drop the '0x' prefix
-    const tronHexWithPrefix = "41" + evmAddress.substring(2).toLowerCase();
+    // Step 2: Prepend Tron's network byte and drop the '0x' prefix
+    const networkByte = process.env.TRON_NETWORK === "testnet" ? "a7" : "41";
+    const tronHexWithPrefix = networkByte + evmAddress.substring(2).toLowerCase();
 
     // Step 3: Base58 Check encode the hex string using TronWeb utilities
     return TronWeb.address.fromHex(tronHexWithPrefix); // e.g. T...

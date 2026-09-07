@@ -17,8 +17,15 @@ const webhookWorker = new Worker<IWebhookPayload>(
   "wallet-webhooks",
   async (job: Job<IWebhookPayload>) => {
     const { data } = job;
-    const targetUrl = process.env.EXCHANGE_WEBHOOK_URL!;
-    const secret = process.env.WEBHOOK_SECRET!;
+    const targetUrl = process.env.EXCHANGE_WEBHOOK_URL;
+    const secret = process.env.WEBHOOK_SECRET;
+
+    if (!targetUrl || !secret) {
+      throw new AppError(
+        "EXCHANGE_WEBHOOK_URL or WEBHOOK_SECRET not configured",
+        500,
+      );
+    }
 
     // 1. Serialize the payload once to guarantee signature integrity
     const payloadString = JSON.stringify(data);
@@ -47,9 +54,19 @@ const webhookWorker = new Worker<IWebhookPayload>(
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        const status = response.status;
+        // 4xx = permanent failure (bad payload, wrong auth) — don't retry
+        if (status >= 400 && status < 500) {
+          logger.error(
+            { eventId: data.eventId, status, jobId: job.id },
+            "Webhook delivery permanent failure (4xx) - will not retry",
+          );
+          webhookDeliveryTotal.inc({ status: data.status, result: "failure" });
+          return; // Exit without throwing — BullMQ won't retry
+        }
         throw new AppError(
           `Target returned non-2xx status code`,
-          response.status,
+          status,
         );
       }
 

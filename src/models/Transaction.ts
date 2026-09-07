@@ -51,6 +51,9 @@ TransactionSchema.index(
   { unique: true },
 );
 
+// Performance: Confirmation tracker and sweep scheduler query by status frequently.
+TransactionSchema.index({ status: 1, createdAt: 1 });
+
 export const Transaction = mongoose.model<ITransactionDocument>(
   "Transaction",
   TransactionSchema,

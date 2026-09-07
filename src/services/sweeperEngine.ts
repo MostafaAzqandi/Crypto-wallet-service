@@ -14,6 +14,7 @@ import { logger } from "../config/logger.js";
 import { AppError } from "../utils/AppError.js";
 import { AssetConfig } from "../models/AssetConfig.js";
 import { callWithFailover, parseRpcUrls } from "../config/rpcResilience.js";
+import { redisClient } from "../config/redis.js";
 
 const ERC20_ABI = [
   "function transfer(address to, uint256 amount) returns (bool)",
@@ -74,12 +75,36 @@ export class SweeperEngine {
   public static connectionCache = new Map<string, Connection>();
   public static tronWebCache = new Map<string, InstanceType<typeof TronWeb>>();
 
+  /**
+   * Acquire a per-wallet Redis lock to prevent concurrent sweeps for the same wallet.
+   * Returns the callback's result if the lock was acquired, or undefined if the lock was already held.
+   */
+  private static async withSweepLock<T>(walletId: string, fn: () => Promise<T>): Promise<T | undefined> {
+    const { randomUUID } = await import("crypto");
+    const lockKey = `sweep:lock:${walletId}`;
+    const lockToken = randomUUID();
+    const acquired = await redisClient.set(lockKey, lockToken, { NX: true, EX: 600 });
+    if (!acquired) {
+      logger.debug({ walletId }, "Sweep already in progress for this wallet - skipping");
+      return undefined;
+    }
+    try {
+      return await fn();
+    } finally {
+      // Only delete if we still own the lock (prevents deleting a new holder's lock after TTL expiry)
+      const currentVal = await redisClient.get(lockKey);
+      if (currentVal === lockToken) {
+        await redisClient.del(lockKey);
+      }
+    }
+  }
+
   public static async sweepEthereumDeposit(walletId: string): Promise<void> {
-    return this.sweepEvmNativeDeposit(walletId, "ETHEREUM");
+    return this.withSweepLock(walletId, () => this.sweepEvmNativeDeposit(walletId, "ETHEREUM")).then(() => {});
   }
 
   public static async sweepBscDeposit(walletId: string): Promise<void> {
-    return this.sweepEvmNativeDeposit(walletId, "BSC");
+    return this.withSweepLock(walletId, () => this.sweepEvmNativeDeposit(walletId, "BSC")).then(() => {});
   }
 
   private static async sweepEvmNativeDeposit(
@@ -258,34 +283,58 @@ export class SweeperEngine {
       "Waiting for on-chain confirmation (ETH)",
     );
     const waitPromise = broadcastResult.wait();
-    await Promise.race([
-      waitPromise,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
-          60_000,
+    try {
+      await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+            60_000,
+          ),
         ),
-      ),
-    ]).catch((err) => {
-      waitPromise.catch(() => {});
+      ]);
+    } catch (err: any) {
+      if (err?.message?.includes("timed out")) {
+        // Broadcast succeeded but confirmation didn't arrive in 60s.
+        // Leave deposits as "confirmed" — the scheduler will retry after the
+        // sweep lock expires. If the original tx confirmed, the retry sees
+        // zero balance and skips. If it was dropped, the retry succeeds.
+        logger.warn(
+          { address: wallet.address, sweepTxHash: broadcastResult.hash },
+          "Sweep confirmation timed out - broadcast succeeded, deposits left as confirmed for scheduler retry",
+        );
+        waitPromise.catch(() => {});
+        return;
+      }
       throw err;
-    });
+    }
+
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ETH)",
     );
 
+    // Re-query deposits after broadcast to catch any that arrived during
+    // the sweep window (balance check → broadcast). These were also swept
+    // since the broadcast used the full balance at broadcast time.
+    const allDeposits = await TransactionModel.find({
+      address: wallet.address,
+      blockchain,
+      status: "confirmed",
+    });
+
     await TransactionModel.updateMany(
-      { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { _id: { $in: allDeposits.map((d) => d._id) } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
-    for (const deposit of eligibleDeposits) {
+    for (const deposit of allDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
   }
 
   public static async sweepTronDeposit(walletId: string): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== "TRON") {
@@ -411,16 +460,18 @@ export class SweeperEngine {
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
 
   public static async sweepBitcoinDeposit(walletId: string): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== "BITCOIN") {
@@ -486,7 +537,9 @@ export class SweeperEngine {
       return;
     }
 
-    const network = bitcoin.networks.testnet; // matches BITCOIN_XPUB's coin type (1') - see generate-test-keys-btc.mjs
+    const network = process.env.BITCOIN_NETWORK === "mainnet"
+      ? bitcoin.networks.bitcoin
+      : bitcoin.networks.testnet;
     const psbt = new bitcoin.Psbt({ network });
 
     let totalInputSats = 0n;
@@ -573,13 +626,14 @@ export class SweeperEngine {
     // Scoped to exactly the deposits that authorized this sweep.
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
 
   private static async bitcoinRpcCall(
@@ -629,6 +683,7 @@ export class SweeperEngine {
   }
 
   public static async sweepTonDeposit(walletId: string): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== "TON") {
@@ -666,16 +721,18 @@ export class SweeperEngine {
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
 
   public static async sweepSolanaDeposit(walletId: string): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== "SOLANA") {
@@ -788,7 +845,7 @@ export class SweeperEngine {
     await callWithFailover(
       "SOLANA",
       solanaRpcUrls,
-      (url) => getSolanaConnection(url).confirmTransaction(txHash, "confirmed"),
+      (url) => getSolanaConnection(url).confirmTransaction(txHash, "finalized"),
       { timeoutMs: 20_000 },
     );
     logger.info(
@@ -798,13 +855,14 @@ export class SweeperEngine {
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
 
   private static async requestSolanaSignature(
@@ -839,6 +897,7 @@ export class SweeperEngine {
     walletId: string,
     tokenSymbol: string,
   ): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== "TRON") {
@@ -913,12 +972,22 @@ export class SweeperEngine {
         { address: wallet.address, trxBalance },
         "Seeding TRX before TRC20 sweep (covers energy/bandwidth fallback cost)",
       );
-      await this.seedTronNative(
-        wallet.address,
-        energyBufferSun - trxBalance,
-        tronRpcUrls,
-        hotWalletAddress,
-      );
+      try {
+        await this.seedTronNative(
+          wallet.address,
+          energyBufferSun - trxBalance,
+          tronRpcUrls,
+          hotWalletAddress,
+        );
+      } catch (seedErr) {
+        // Revert deposits to "confirmed" immediately so they aren't stuck
+        // invisible for 15+ minutes waiting for the scheduler timeout.
+        await TransactionModel.updateMany(
+          { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+          { $set: { status: "confirmed" } },
+        );
+        throw seedErr;
+      }
 
       // Seeding succeeded - revert to confirmed so the eligibility query for
       // the actual TRC20 transfer that follows still finds these records.
@@ -1004,13 +1073,14 @@ export class SweeperEngine {
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
 
   private static async seedTronNative(
@@ -1082,6 +1152,7 @@ export class SweeperEngine {
     blockchain: "ETHEREUM" | "BSC",
     tokenSymbol: string,
   ): Promise<void> {
+    await this.withSweepLock(walletId, async () => {
     const wallet = await WalletModel.findById(walletId);
     if (!wallet) throw new AppError("Wallet not found", 404);
     if (wallet.blockchain !== blockchain) {
@@ -1156,14 +1227,15 @@ export class SweeperEngine {
       (url) => getEvmProvider(url).getFeeData(),
       { timeoutMs: 10_000 },
     );
-    const maxFeePerGas =
-      feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
+    const baseFee = feeData.gasPrice ?? ethers.parseUnits("20", "gwei");
+    const maxFeePerGas = feeData.maxFeePerGas ?? ethers.parseUnits("20", "gwei");
     const maxPriorityFeePerGas =
       feeData.maxPriorityFeePerGas ?? ethers.parseUnits("1.5", "gwei");
     const transferGasLimit = tokenConfig.estimatedGasLimit
       ? BigInt(tokenConfig.estimatedGasLimit)
       : 65000n;
-    const requiredNativeForGas = transferGasLimit * maxFeePerGas;
+    // Use baseFee + priorityFee (actual cost) not maxFeePerGas (ceiling)
+    const requiredNativeForGas = transferGasLimit * (baseFee + maxPriorityFeePerGas);
 
     const nativeBalance = await callWithFailover(
       blockchain,
@@ -1185,13 +1257,21 @@ export class SweeperEngine {
         },
         "Seeding gas before token sweep",
       );
-      await this.seedEvmNativeGas(
-        blockchain,
-        rpcUrls,
-        wallet.address,
-        requiredNativeForGas - nativeBalance,
-        hotWalletAddress,
-      );
+      try {
+        await this.seedEvmNativeGas(
+          blockchain,
+          rpcUrls,
+          wallet.address,
+          requiredNativeForGas - nativeBalance,
+          hotWalletAddress,
+        );
+      } catch (seedErr) {
+        await TransactionModel.updateMany(
+          { _id: { $in: eligibleDeposits.map((d) => d._id) } },
+          { $set: { status: "confirmed" } },
+        );
+        throw seedErr;
+      }
 
       // Seeding succeeded - revert to confirmed so the eligibility query below
       // (which filters on "confirmed") still finds these records for the
@@ -1267,18 +1347,31 @@ export class SweeperEngine {
       "Waiting for on-chain confirmation (ERC20)",
     );
     const waitPromise = broadcastResult.wait();
-    await Promise.race([
-      waitPromise,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
-          60_000,
+    try {
+      await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+            60_000,
+          ),
         ),
-      ),
-    ]).catch((err) => {
-      waitPromise.catch(() => {});
+      ]);
+    } catch (err: any) {
+      if (err?.message?.includes("timed out")) {
+        // Broadcast succeeded but confirmation didn't arrive in 60s.
+        // Leave deposits as "confirmed" — the scheduler will retry after the
+        // sweep lock expires. If the original tx confirmed, the retry sees
+        // zero balance and skips. If it was dropped, the retry succeeds.
+        logger.warn(
+          { address: wallet.address, sweepTxHash: broadcastResult.hash },
+          "Sweep confirmation timed out (ERC20) - broadcast succeeded, deposits left as confirmed for scheduler retry",
+        );
+        waitPromise.catch(() => {});
+        return;
+      }
       throw err;
-    });
+    }
     logger.info(
       { address: wallet.address, sweepTxHash: broadcastResult.hash },
       "On-chain confirmation received (ERC20)",
@@ -1286,14 +1379,16 @@ export class SweeperEngine {
 
     await TransactionModel.updateMany(
       { _id: { $in: eligibleDeposits.map((d) => d._id) } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
 
     for (const deposit of eligibleDeposits) {
       deposit.status = "completed";
       await NotificationService.notifyStatusChange(deposit);
     }
+    }); // withSweepLock
   }
+
   public static async sweepBep20Deposit(
     walletId: string,
     tokenSymbol: string,
@@ -1365,22 +1460,32 @@ export class SweeperEngine {
       "Waiting for on-chain confirmation (gas seeding)",
     );
     const waitPromise = broadcastResult.wait();
-    await Promise.race([
-      waitPromise,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error("broadcastResult.wait() timed out after 60s")),
-          60_000,
+    try {
+      await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("broadcastResult.wait() timed out after 60s")),
+            60_000,
+          ),
         ),
-      ),
-    ]).catch((err) => {
-      waitPromise.catch(() => {});
-      throw err;
-    });
-    logger.info(
-      { depositAddress, sweepTxHash: broadcastResult.hash },
-      "On-chain confirmation received (gas seeding)",
-    );
+      ]);
+      logger.info(
+        { depositAddress, sweepTxHash: broadcastResult.hash },
+        "On-chain confirmation received (gas seeding)",
+      );
+    } catch (err: any) {
+      if (err?.message?.includes("timed out")) {
+        logger.warn(
+          { depositAddress, sweepTxHash: broadcastResult.hash },
+          "Gas seeding confirmation timed out - returning to let scheduler retry",
+        );
+        waitPromise.catch(() => {});
+        throw err; // Re-throw so caller reverts deposits to "confirmed"
+      } else {
+        throw err;
+      }
+    }
   }
 
   private static async requestEvmVaultSignature(

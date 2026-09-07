@@ -163,11 +163,15 @@ export class TronScanner implements IBlockchainScanner {
         );
 
         // TRON has no ranged block-fetch RPC equivalent to EVM's getLogs -
-        // fetch the whole batch's blocks concurrently instead of one
-        // sequential round-trip per block.
-        const blocks = await Promise.all(
-          blockNumbers.map((n) => this.fetchBlock(n)),
-        );
+        // fetch blocks sequentially with pacing to avoid RPC rate limits.
+        const paceMs = Number(process.env.TRON_RPC_PACE_MS) || 200;
+        const blocks = [];
+        for (const n of blockNumbers) {
+          blocks.push(await this.fetchBlock(n));
+          if (paceMs > 0 && n < toBlock) {
+            await new Promise((r) => setTimeout(r, paceMs));
+          }
+        }
 
         for (let i = 0; i < blocks.length; i++) {
           const block = blocks[i];
@@ -309,6 +313,13 @@ export class TronScanner implements IBlockchainScanner {
           const tokenConfig = this.supportedTokens.get(contractAddress);
           if (!tokenConfig) return;
 
+          // Filter out hot wallet outgoing transfers (gas seeding, refunds)
+          if (value.owner_address) {
+            const fromAddressBase58 = this.convertHexToBase58(value.owner_address);
+            const hotWalletAddress = process.env.HOT_WALLET_ADDRESS_TRON;
+            if (hotWalletAddress && fromAddressBase58 === hotWalletAddress) return;
+          }
+
           const targetAddressHex = "41" + dataHex.slice(32, 72);
           const targetAddressBase58 = this.convertHexToBase58(targetAddressHex);
 
@@ -322,7 +333,11 @@ export class TronScanner implements IBlockchainScanner {
             const rawAmountHex = dataHex.slice(72, 136);
             const rawAmount = BigInt("0x" + rawAmountHex);
             const divisor = 10n ** BigInt(tokenConfig.decimals);
-            const amount = (Number(rawAmount / divisor) + Number(rawAmount % divisor) / Number(divisor)).toString();
+            const wholePart = rawAmount / divisor;
+            const fractionalPart = rawAmount % divisor;
+            const amount = fractionalPart === 0n
+              ? wholePart.toString()
+              : `${wholePart.toString()}.${fractionalPart.toString().padStart(tokenConfig.decimals, "0")}`;
 
             await DepositService.processDeposit(
               this.blockchain,

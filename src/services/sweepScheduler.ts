@@ -185,8 +185,8 @@ export class SweepScheduler {
     // Without this grace period, reclaimOrphanedSolanaPoolRows could see
     // "allocated, no matching Wallet" and reset the row back to unallocated
     // between those two steps — allowing a second user to claim the same
-    // deposit address.
-    const reclaimableCutoff = new Date(Date.now() - 60_000);
+    // deposit address. 120s covers extreme MongoDB latency during Wallet.create().
+    const reclaimableCutoff = new Date(Date.now() - 120_000);
 
     let reclaimedCount = 0;
 

@@ -121,6 +121,17 @@ function registerShutdownHandlers(): void {
 
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+
+  // Catch unhandled errors so the process dies cleanly instead of leaking
+  // connections and leaving BullMQ jobs in a zombie state.
+  process.on("uncaughtException", (err) => {
+    logger.fatal({ err }, "Uncaught exception - shutting down");
+    shutdown("uncaughtException");
+  });
+  process.on("unhandledRejection", (reason) => {
+    logger.fatal({ reason }, "Unhandled promise rejection - shutting down");
+    shutdown("unhandledRejection");
+  });
 }
 
 const startWorker = async (): Promise<void> => {
@@ -261,24 +272,28 @@ const startWorker = async (): Promise<void> => {
     // process's /metrics before checking - checking immediately would just
     // report "not scraped yet" as a false negative.
     setTimeout(async () => {
-      const scrapeStatus = await checkScrapeTargetHealth();
+      try {
+        const scrapeStatus = await checkScrapeTargetHealth();
 
-      if (!("worker" in scrapeStatus)) {
-        // not_configured - PROMETHEUS_URL not set, nothing to check
-        return;
-      }
+        if (!("worker" in scrapeStatus)) {
+          // not_configured - PROMETHEUS_URL not set, nothing to check
+          return;
+        }
 
-      const { status, detail } = scrapeStatus.worker;
-      if (status === "confirmed_up") {
-        logger.info(
-          { lastScrape: detail },
-          "Confirmed: Prometheus is actively scraping the scanner worker",
-        );
-      } else {
-        logger.warn(
-          { status, detail },
-          "Prometheus scrape-target verification did not confirm healthy scraping for the scanner worker",
-        );
+        const { status, detail } = scrapeStatus.worker;
+        if (status === "confirmed_up") {
+          logger.info(
+            { lastScrape: detail },
+            "Confirmed: Prometheus is actively scraping the scanner worker",
+          );
+        } else {
+          logger.warn(
+            { status, detail },
+            "Prometheus scrape-target verification did not confirm healthy scraping for the scanner worker",
+          );
+        }
+      } catch (err) {
+        logger.error({ err }, "Scrape target health check failed");
       }
     }, 30000);
 

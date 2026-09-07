@@ -83,7 +83,9 @@ export class ConfirmationTracker {
   }
 
   private async checkPendingConfirmations(): Promise<void> {
-    const pending = await TransactionModel.find({ status: "detected" });
+    const pending = await TransactionModel.find({ status: "detected" })
+      .sort({ createdAt: 1 })
+      .limit(500);
     if (pending.length === 0) return;
 
     const byChain = new Map<string, typeof pending>();
@@ -169,6 +171,7 @@ export class ConfirmationTracker {
           "Deposit confirmed",
         );
       }
+      tx.notifiedAt = null;
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);
@@ -219,6 +222,7 @@ export class ConfirmationTracker {
           "BTC deposit confirmed",
         );
       }
+      tx.notifiedAt = null;
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);
@@ -256,6 +260,7 @@ export class ConfirmationTracker {
           "TRON deposit confirmed",
         );
       }
+      tx.notifiedAt = null;
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);
@@ -323,7 +328,23 @@ export class ConfirmationTracker {
     for (let i = 0; i < validTxs.length; i++) {
       const tx = validTxs[i];
       const status = statuses[i];
-      if (!status) continue;
+      if (!status) {
+        // Status unknown (pruned from ledger or never existed). If the
+        // transaction is old enough, mark it failed — Solana txs confirm
+        // within seconds or are dropped; they don't sit in limbo.
+        const ageMs = Date.now() - new Date(tx.createdAt).getTime();
+        if (ageMs > 30 * 60 * 1000) {
+          logger.warn(
+            { txHash: tx.txHash, ageMs },
+            "Solana tx status unknown after 30m - marking failed (likely dropped)",
+          );
+          tx.status = "failed";
+          tx.notifiedAt = null;
+          await tx.save();
+          await NotificationService.notifyStatusChange(tx);
+        }
+        continue;
+      }
 
       if (status.err) {
         logger.warn(
@@ -341,6 +362,7 @@ export class ConfirmationTracker {
         continue; // not finalized yet - leave as detected, check again next pass
       }
       
+      tx.notifiedAt = null;
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);
@@ -361,8 +383,7 @@ export class ConfirmationTracker {
       try {
         const params = new URLSearchParams({
           address: tx.address,
-          limit: "1",
-          hash: tx.txHash,
+          limit: "50",
         });
         const query = params.toString();
         const resData: any = await callWithFailover(
@@ -385,14 +406,32 @@ export class ConfirmationTracker {
         );
 
         if (!resData.ok || !resData.result || resData.result.length === 0) {
-          logger.warn(
+          // No transactions at all yet — retry later, don't mark failed
+          logger.debug(
             { txHash: tx.txHash, address: tx.address },
-            "TON deposit no longer findable on-chain - marking failed",
+            "TON deposit not yet visible on-chain - retrying next cycle",
           );
-          tx.status = "failed";
-        } else {
+          continue;
+        }
+
+        const found = resData.result.some((onchainTx: any) => onchainTx.tx_hash === tx.txHash);
+        if (found) {
           tx.status = "confirmed";
           logger.info({ txHash: tx.txHash }, "TON deposit confirmed");
+        } else if (resData.result.length >= 50) {
+          // Address has more than 50 transactions — our deposit may be older
+          // than the fetched window. Retry instead of marking failed.
+          logger.debug(
+            { txHash: tx.txHash, address: tx.address, fetchedCount: resData.result.length },
+            "TON deposit not in recent 50 transactions - may be older, retrying",
+          );
+          continue;
+        } else {
+          logger.warn(
+            { txHash: tx.txHash, address: tx.address, fetchedCount: resData.result.length },
+            "TON deposit not found in recent transactions - may have been replaced or dropped",
+          );
+          tx.status = "failed";
         }
       } catch (err) {
         logger.error(
@@ -402,6 +441,7 @@ export class ConfirmationTracker {
         continue;
       }
 
+      tx.notifiedAt = null;
       await tx.save();
       await NotificationService.notifyStatusChange(tx);
       await this.triggerEventModeSweepIfEligible(tx);

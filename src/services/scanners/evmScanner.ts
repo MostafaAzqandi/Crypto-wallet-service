@@ -175,16 +175,25 @@ export class EvmScanner implements IBlockchainScanner {
         }
 
         // Verify parent hash chain integrity after concurrent block fetch
+        let reorgDetected = false;
         for (let i = 1; i < blocks.length; i++) {
           const prev = blocks[i - 1];
           const curr = blocks[i];
           if (prev && curr && prev.hash && curr.parentHash && prev.hash !== curr.parentHash) {
             logger.warn(
               { blockchain: this.blockchain, fromBlock: blockNumbers[0], toBlock: blockNumbers[blockNumbers.length - 1] },
-              "Detected parentHash mismatch after concurrent block fetch - skipping batch to avoid stale data",
+              "Detected parentHash mismatch after concurrent block fetch - rolling back to reorg height",
             );
+            reorgDetected = true;
             break;
           }
+        }
+
+        if (reorgDetected) {
+          // Rewind cursor to before this batch; next scan will re-fetch from a lower height
+          this.currentBlock = Math.max(0, blockNumbers[0] - batchSize);
+          await CursorStore.save(this.blockchain, this.currentBlock);
+          continue;
         }
 
         for (const block of blocks) {
@@ -259,7 +268,7 @@ export class EvmScanner implements IBlockchainScanner {
         ? "HOT_WALLET_ADDRESS_BSC"
         : "HOT_WALLET_ADDRESS_ETHEREUM";
     const hotWalletAddress = process.env[hotWalletEnvVar]?.toLowerCase();
-    if (tx.from?.toLowerCase() === hotWalletAddress) {
+    if (hotWalletAddress && tx.from?.toLowerCase() === hotWalletAddress) {
       return;
     }
 
@@ -302,7 +311,7 @@ export class EvmScanner implements IBlockchainScanner {
       tx.hash,
       ethers.formatEther(tx.value),
       symbol,
-      0, // Native transactions have no logIndex (0 default)
+      -1, // Native transactions have no logIndex; use -1 to avoid collision with ERC20 log index 0
       tx.blockNumber ?? this.currentBlock,
     );
   }

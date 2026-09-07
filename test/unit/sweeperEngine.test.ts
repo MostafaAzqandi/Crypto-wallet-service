@@ -69,6 +69,14 @@ vi.mock("../../src/config/logger.js", () => ({
     fatal: vi.fn(),
   },
 }));
+vi.mock("../../src/config/redis.js", () => ({
+  redisClient: {
+    set: vi.fn().mockResolvedValue("OK"),
+    del: vi.fn().mockResolvedValue(1),
+    get: vi.fn().mockResolvedValue(null),
+    exists: vi.fn().mockResolvedValue(0),
+  },
+}));
 
 import { SweeperEngine } from "../../src/services/sweeperEngine.js";
 import { Wallet as WalletModel } from "../../src/models/Wallet.js";
@@ -123,7 +131,7 @@ describe("SweeperEngine.sweepTonDeposit (no chain library involved - pure bookke
 
     expect(TransactionModel.updateMany).toHaveBeenCalledWith(
       { _id: { $in: ["d1", "d2"] } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
     expect(NotificationService.notifyStatusChange).toHaveBeenCalledTimes(2);
     expect(deposits[0].status).toBe("completed");
@@ -132,6 +140,8 @@ describe("SweeperEngine.sweepTonDeposit (no chain library involved - pure bookke
 });
 
 describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regression coverage)", () => {
+  const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
+
   beforeEach(() => {
     vi.clearAllMocks();
     SweeperEngine.providerCache.clear();
@@ -196,10 +206,12 @@ describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regressi
   it("skips (needs gas seeding) when the balance can't cover the estimated fee", async () => {
     (WalletModel.findById as any).mockResolvedValueOnce({
       blockchain: "ETHEREUM",
-      address: "0xabc",
+      address: WALLET_ADDRESS,
       derivationIndex: 3,
     });
-    (TransactionModel.find as any).mockResolvedValueOnce([{ _id: "d1" }]);
+    // First find: eligibility check. Second find: re-query after broadcast
+    const depositRecord = { _id: "d1" };
+    (TransactionModel.find as any).mockResolvedValue([depositRecord]);
     mockJsonRpcProvider.mockImplementation(function () {
       return {
         getBalance: vi.fn().mockResolvedValue(1000n), // dust - far below any realistic gas fee
@@ -218,7 +230,6 @@ describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regressi
   });
 
   it("proceeds through signing/broadcast and marks deposits completed when balance comfortably covers the fee", async () => {
-    const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
     (WalletModel.findById as any).mockResolvedValueOnce({
       blockchain: "ETHEREUM",
       address: WALLET_ADDRESS,
@@ -292,7 +303,7 @@ describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regressi
     expect(mockBroadcastTransaction).toHaveBeenCalledWith("0xSIGNED");
     expect(TransactionModel.updateMany).toHaveBeenCalledWith(
       { _id: { $in: ["d1"] } },
-      { $set: { status: "completed" } },
+      { $set: { status: "completed", notifiedAt: null } },
     );
     expect(NotificationService.notifyStatusChange).toHaveBeenCalledTimes(1);
   });

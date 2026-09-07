@@ -206,6 +206,7 @@ export class SolanaScanner implements IBlockchainScanner {
     await redisClient.set(
       `scanner:last_sig:solana:${address}`,
       allSignatures[0].signature,
+      { EX: 60 * 60 * 24 * 30 },
     );
   }
 
