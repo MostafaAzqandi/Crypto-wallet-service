@@ -7,8 +7,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // vi.mock() factories are hoisted above everything else in the file, so any
 // variable they reference must be declared via vi.hoisted() - a plain const
 // here would throw "Cannot access before initialization".
-const { mockJsonRpcProvider } = vi.hoisted(() => ({
+const { mockJsonRpcProvider, mockCallWithFailover } = vi.hoisted(() => ({
   mockJsonRpcProvider: vi.fn(),
+  mockCallWithFailover: vi.fn(),
 }));
 vi.mock("ethers", () => ({
   ethers: {
@@ -44,11 +45,21 @@ vi.mock("../../src/config/logger.js", () => ({
     fatal: vi.fn(),
   },
 }));
+vi.mock("../../src/config/rpcResilience.js", () => ({
+  callWithFailover: mockCallWithFailover,
+  parseRpcUrls: (raw: string) => raw.split(",").map((s: string) => s.trim()),
+}));
 
 import { ConfirmationTracker } from "../../src/services/confirmationTracker.js";
 import { Wallet } from "../../src/models/Wallet.js";
 import { NotificationService } from "../../src/services/notificationService.js";
 import { SweepDispatcher } from "../../src/services/sweepDispatcher.js";
+
+// Default: callWithFailover invokes the callback (so EVM tests work via the provider mock).
+// TRON/Solana/TON tests override this to return controlled values.
+mockCallWithFailover.mockImplementation(
+  async (_chain: string, _urls: string[], fn: (url: string) => Promise<unknown>) => fn(_urls[0]),
+);
 
 function makeTx(overrides: Record<string, unknown> = {}) {
   return {
@@ -273,5 +284,254 @@ describe("ConfirmationTracker.checkBitcoinConfirmations (plain fetch, no SDK)", 
 
     expect(tx.save).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TRON confirmation checks
+// ---------------------------------------------------------------------------
+
+describe("ConfirmationTracker.checkTronConfirmations", () => {
+  const tracker = new ConfirmationTracker();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCallWithFailover.mockReset();
+    // Default: callWithFailover invokes the callback
+    mockCallWithFailover.mockImplementation(
+      async (_chain: string, _urls: string[], fn: (url: string) => Promise<unknown>) => fn(_urls[0]),
+    );
+    process.env.TRON_RPC_URL = "http://fake-tron-rpc";
+  });
+  afterEach(() => delete process.env.TRON_RPC_URL);
+
+  it("leaves a transaction as 'detected' when confirmation depth hasn't been reached", async () => {
+    // currentBlock 105, tx at 100 → 6 confirmations < 19 required
+    mockCallWithFailover.mockResolvedValueOnce({ block_header: { raw_data: { number: 105 } } });
+    const tx = makeTx({ blockchain: "TRON", blockNumber: 100 });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+  });
+
+  it("marks a TRON deposit 'confirmed' once depth is reached and txInfo reports success", async () => {
+    // currentBlock 120, tx at 100 → 21 >= 19 required
+    mockCallWithFailover
+      .mockResolvedValueOnce({ block_header: { raw_data: { number: 120 } } }) // getCurrentBlock
+      .mockResolvedValueOnce({ result: "SUCCESS" }); // getTransactionInfo
+    const tx = makeTx({ blockchain: "TRON", blockNumber: 100 });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.status).toBe("confirmed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+    expect(NotificationService.notifyStatusChange).toHaveBeenCalledWith(tx);
+  });
+
+  it("marks a TRON deposit 'failed' when txInfo reports FAILED", async () => {
+    mockCallWithFailover
+      .mockResolvedValueOnce({ block_header: { raw_data: { number: 120 } } })
+      .mockResolvedValueOnce({ result: "FAILED" });
+    const tx = makeTx({ blockchain: "TRON", blockNumber: 100 });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.status).toBe("failed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a TRON deposit 'failed' when txInfo is null (replaced/dropped)", async () => {
+    mockCallWithFailover
+      .mockResolvedValueOnce({ block_header: { raw_data: { number: 120 } } })
+      .mockResolvedValueOnce(null);
+    const tx = makeTx({ blockchain: "TRON", blockNumber: 100 });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.status).toBe("failed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when TRON_RPC_URL is not configured", async () => {
+    delete process.env.TRON_RPC_URL;
+    const tx = makeTx({ blockchain: "TRON", blockNumber: 100 });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+    expect(mockCallWithFailover).not.toHaveBeenCalled();
+  });
+
+  it("skips a transaction with no blockNumber", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({ block_header: { raw_data: { number: 120 } } });
+    const tx = makeTx({ blockchain: "TRON", blockNumber: undefined });
+
+    await (tracker as any).checkTronConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Solana confirmation checks
+// ---------------------------------------------------------------------------
+
+describe("ConfirmationTracker.checkSolanaConfirmations", () => {
+  const tracker = new ConfirmationTracker();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCallWithFailover.mockReset();
+    mockCallWithFailover.mockImplementation(
+      async (_chain: string, _urls: string[], fn: (url: string) => Promise<unknown>) => fn(_urls[0]),
+    );
+    process.env.SOLANA_RPC_URL = "http://fake-solana-rpc";
+  });
+  afterEach(() => delete process.env.SOLANA_RPC_URL);
+
+  // A plausible-looking Solana base58 signature (>=80 chars, base58 charset)
+  const VALID_SIG = "5VERv8NMhMPrGZXkVhCzMRCqLRoALBn6TkXRAzMzBQWdHVzW3aWfGhqRoB".padEnd(88, "A");
+
+  it("marks a Solana deposit 'confirmed' when finalized", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({
+      value: [{ confirmationStatus: "finalized", err: null }],
+    });
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.status).toBe("confirmed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+    expect(NotificationService.notifyStatusChange).toHaveBeenCalledWith(tx);
+  });
+
+  it("marks a Solana deposit 'failed' when on-chain reports an error", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({
+      value: [{ confirmationStatus: "finalized", err: { InstructionError: [0, "Custom"] } }],
+    });
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.status).toBe("failed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a Solana transaction as 'detected' when not yet finalized", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({
+      value: [{ confirmationStatus: "confirmed", err: null }],
+    });
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+  });
+
+  it("marks a Solana deposit 'failed' when signature status is null and tx is older than 30 minutes", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({ value: [null] });
+    const oldDate = new Date(Date.now() - 31 * 60 * 1000);
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG, createdAt: oldDate });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.status).toBe("failed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a Solana transaction as 'detected' when signature status is null but tx is less than 30 minutes old", async () => {
+    mockCallWithFailover.mockResolvedValueOnce({ value: [null] });
+    const recentDate = new Date(Date.now() - 5 * 60 * 1000);
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG, createdAt: recentDate });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when SOLANA_RPC_URL is not configured", async () => {
+    delete process.env.SOLANA_RPC_URL;
+    const tx = makeTx({ blockchain: "SOLANA", txHash: VALID_SIG });
+
+    await (tracker as any).checkSolanaConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+    expect(mockCallWithFailover).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TON confirmation checks
+// ---------------------------------------------------------------------------
+
+describe("ConfirmationTracker.checkTonConfirmations", () => {
+  const tracker = new ConfirmationTracker();
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.TON_RPC_URL = "http://fake-ton-api";
+  });
+  afterEach(() => {
+    delete process.env.TON_RPC_URL;
+    global.fetch = originalFetch;
+  });
+
+  it("marks a TON deposit 'confirmed' when the tx_hash is found in recent transactions", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        result: [
+          { tx_hash: "txhash1", utime: 1000 },
+          { tx_hash: "txhash2", utime: 999 },
+        ],
+      }),
+    }) as any;
+    const tx = makeTx({ blockchain: "TON", txHash: "txhash1" });
+
+    await (tracker as any).checkTonConfirmations([tx]);
+
+    expect(tx.status).toBe("confirmed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+    expect(NotificationService.notifyStatusChange).toHaveBeenCalledWith(tx);
+  });
+
+  it("marks a TON deposit 'failed' when the tx_hash is not found in recent transactions", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        result: [
+          { tx_hash: "other_hash", utime: 1000 },
+        ],
+      }),
+    }) as any;
+    const tx = makeTx({ blockchain: "TON", txHash: "txhash1" });
+
+    await (tracker as any).checkTonConfirmations([tx]);
+
+    expect(tx.status).toBe("failed");
+    expect(tx.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a TON transaction as 'detected' when the address has 50+ transactions (may be older)", async () => {
+    const results = Array.from({ length: 50 }, (_, i) => ({ tx_hash: `hash_${i}`, utime: 1000 + i }));
+    global.fetch = vi.fn().mockResolvedValue({
+      json: async () => ({ ok: true, result: results }),
+    }) as any;
+    const tx = makeTx({ blockchain: "TON", txHash: "txhash1" });
+
+    await (tracker as any).checkTonConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when TON_RPC_URL is not configured", async () => {
+    delete process.env.TON_RPC_URL;
+    const tx = makeTx({ blockchain: "TON", txHash: "txhash1" });
+
+    await (tracker as any).checkTonConfirmations([tx]);
+
+    expect(tx.save).not.toHaveBeenCalled();
   });
 });

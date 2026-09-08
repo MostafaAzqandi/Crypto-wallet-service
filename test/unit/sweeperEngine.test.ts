@@ -383,3 +383,238 @@ describe("SweeperEngine.sweepEthereumDeposit - eligibility gate (bug #7 regressi
     expect(TransactionModel.updateMany).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// sweepBscDeposit — shares sweepEvmNativeDeposit with ETHEREUM
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepBscDeposit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    SweeperEngine.providerCache.clear();
+    process.env.BSC_RPC_URL = "http://fake-bsc-rpc";
+    process.env.HOT_WALLET_ADDRESS_BSC = "0xBSCWALLET";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.BSC_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_BSC;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepBscDeposit("w1")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: "0xabc" });
+    await expect(SweeperEngine.sweepBscDeposit("w1")).rejects.toThrow(/BSC.*called with a ETHEREUM wallet/);
+  });
+
+  it("skips when there are no confirmed BSC deposits", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "BSC", address: "0xabc" });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepBscDeposit("w1");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sweepTronDeposit — native TRON sweep
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepTronDeposit", () => {
+  const WALLET_ADDRESS = "TTestTronAddress123456789012345";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    SweeperEngine.tronWebCache.clear();
+    process.env.TRON_RPC_URL = "http://fake-tron-rpc";
+    process.env.HOT_WALLET_ADDRESS_TRON = "TTestHotWallet1234567890123456";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.TRON_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_TRON;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepTronDeposit("w1")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: "0xabc" });
+    await expect(SweeperEngine.sweepTronDeposit("w1")).rejects.toThrow("sweepTronDeposit only handles TRON wallets");
+  });
+
+  it("skips when there are no confirmed TRON deposits", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "TRON", address: WALLET_ADDRESS });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepTronDeposit("w1");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sweepTrc20Deposit — TRC20 token sweep
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepTrc20Deposit", () => {
+  const WALLET_ADDRESS = "TTestTronAddress123456789012345";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    SweeperEngine.tronWebCache.clear();
+    process.env.TRON_RPC_URL = "http://fake-tron-rpc";
+    process.env.HOT_WALLET_ADDRESS_TRON = "TTestHotWallet1234567890123456";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.TRON_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_TRON;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepTrc20Deposit("w1", "USDT")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: "0xabc" });
+    await expect(SweeperEngine.sweepTrc20Deposit("w1", "USDT")).rejects.toThrow("sweepTrc20Deposit only handles TRON wallets");
+  });
+
+  it("skips when there are no confirmed TRC20 deposits for the given token", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "TRON", address: WALLET_ADDRESS });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepTrc20Deposit("w1", "USDT");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sweepErc20Deposit — ERC20 token sweep (ETH/BSC)
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepErc20Deposit", () => {
+  const WALLET_ADDRESS = "0xdeadbeef00000000000000000000000000000001";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    SweeperEngine.providerCache.clear();
+    process.env.ETH_RPC_URL = "http://fake-eth-rpc";
+    process.env.HOT_WALLET_ADDRESS_ETHEREUM = "0xHOTWALLET";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.ETH_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_ETHEREUM;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepErc20Deposit("w1", "ETHEREUM", "USDT")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "BSC", address: "0xabc" });
+    await expect(SweeperEngine.sweepErc20Deposit("w1", "ETHEREUM", "USDT")).rejects.toThrow("Wallet is on BSC, not ETHEREUM");
+  });
+
+  it("skips when there are no confirmed ERC20 deposits for the given token", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: WALLET_ADDRESS });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepErc20Deposit("w1", "ETHEREUM", "USDT");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sweepBitcoinDeposit — BTC sweep
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepBitcoinDeposit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.BTC_RPC_URL = "http://fake-btc-rpc";
+    process.env.HOT_WALLET_ADDRESS_BITCOIN = "bc1qTestHotWallet";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.BTC_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_BITCOIN;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepBitcoinDeposit("w1")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: "0xabc" });
+    await expect(SweeperEngine.sweepBitcoinDeposit("w1")).rejects.toThrow("sweepBitcoinDeposit only handles BITCOIN wallets");
+  });
+
+  it("skips when there are no confirmed BTC deposits", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "BITCOIN", address: "bc1qtest" });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepBitcoinDeposit("w1");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sweepSolanaDeposit — SOL sweep
+// ---------------------------------------------------------------------------
+
+describe("SweeperEngine.sweepSolanaDeposit", () => {
+  const WALLET_ADDRESS = "SolanaTestAddress123456789012345678901234567890";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    SweeperEngine.connectionCache.clear();
+    process.env.SOLANA_RPC_URL = "http://fake-solana-rpc";
+    process.env.HOT_WALLET_ADDRESS_SOLANA = "SolanaHotWallet12345678901234567890123456789";
+    process.env.VAULT_SERVICE_URL = "http://fake-vault";
+    process.env.INTERNAL_API_SECRET = "fake-secret";
+  });
+  afterEach(() => {
+    delete process.env.SOLANA_RPC_URL;
+    delete process.env.HOT_WALLET_ADDRESS_SOLANA;
+    delete process.env.VAULT_SERVICE_URL;
+    delete process.env.INTERNAL_API_SECRET;
+  });
+
+  it("throws when the wallet doesn't exist", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce(null);
+    await expect(SweeperEngine.sweepSolanaDeposit("w1")).rejects.toThrow("Wallet not found");
+  });
+
+  it("throws when the wallet is on a different chain", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "ETHEREUM", address: "0xabc" });
+    await expect(SweeperEngine.sweepSolanaDeposit("w1")).rejects.toThrow("sweepSolanaDeposit only handles SOLANA wallets");
+  });
+
+  it("skips when there are no confirmed Solana deposits", async () => {
+    (WalletModel.findById as any).mockResolvedValueOnce({ blockchain: "SOLANA", address: WALLET_ADDRESS });
+    (TransactionModel.find as any).mockResolvedValueOnce([]);
+    await SweeperEngine.sweepSolanaDeposit("w1");
+    expect(TransactionModel.updateMany).not.toHaveBeenCalled();
+  });
+});
