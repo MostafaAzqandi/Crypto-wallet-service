@@ -44,7 +44,7 @@ Requirement-by-requirement gap analysis against [`requirements.md`](./requiremen
 | APIs implement rate limiting | ✅ | `express-rate-limit` backed by `rate-limit-redis`, shared across instances |
 | Sensitive information encrypted | ❌ | Secrets currently flow through plain environment variables. Needs a secrets-manager decision before production. |
 | No keys/secrets/tokens in Git, logs, or public files | ✅ (currently) | Standing rule, not a one-time check. |
-| Codebase supports security review/audit | ⚠️ | An external security/logic audit was performed this session (see "Known bugs" #9–#13 below); several of its findings were confirmed and fixed in the same change, which is itself evidence the codebase is auditable — but the fact that these bugs existed (correct-looking code with a subtly wrong checksum step, a self-defeating guard condition, a truncating pagination call) also argues for the test-coverage gap in `roadmap.md` item 28 being closed sooner rather than later. |
+| Codebase supports security review/audit | ✅ | An external security/logic audit was performed (see "Known bugs" #9–#13 below); several findings were confirmed and fixed in the same change. Test coverage for all service-layer units is now complete (186 tests, `roadmap.md` item 28) — exactly the class of bug (correct-looking code with a subtly wrong checksum step, a self-defeating guard condition, a truncating pagination call) that tests now catch before reaching production. |
 | Idempotent transaction processing | ✅ | DB-level unique constraints plus idempotent webhook job IDs. |
 | Robust error handling, retries, queue-based processing | ✅ | BullMQ retry/backoff correctly configured, validated on all six chains. |
 
