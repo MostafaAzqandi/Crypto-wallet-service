@@ -232,25 +232,24 @@ export class TonScanner implements IBlockchainScanner {
               { address, txHash },
               "TON native deposit has no memo - cannot attribute to a user, skipping",
             );
-            return;
+          } else {
+            const divisor = 10n ** BigInt(nativeConfig.decimals);
+            const whole = valueNanoTon / divisor;
+            const fraction = valueNanoTon % divisor;
+            const fractionStr = fraction.toString().padStart(nativeConfig.decimals, "0").replace(/0+$/, "");
+            const amount = fractionStr.length > 0 ? `${whole}.${fractionStr}` : whole.toString();
+
+            await DepositService.processDeposit(
+              this.blockchain,
+              address,
+              txHash,
+              amount,
+              nativeConfig.symbol,
+              0,
+              undefined, // blockNumber - not applicable to TON
+              memo,
+            );
           }
-
-          const divisor = 10n ** BigInt(nativeConfig.decimals);
-          const whole = valueNanoTon / divisor;
-          const fraction = valueNanoTon % divisor;
-          const fractionStr = fraction.toString().padStart(nativeConfig.decimals, "0").replace(/0+$/, "");
-          const amount = fractionStr.length > 0 ? `${whole}.${fractionStr}` : whole.toString();
-
-          await DepositService.processDeposit(
-            this.blockchain,
-            address,
-            txHash,
-            amount,
-            nativeConfig.symbol,
-            0,
-            undefined, // blockNumber - not applicable to TON
-            memo,
-          );
         }
       }
     }
