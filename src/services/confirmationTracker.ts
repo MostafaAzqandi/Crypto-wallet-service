@@ -9,6 +9,8 @@ import { SweepDispatcher } from "./sweepDispatcher.js";
 import { logger } from "../config/logger.js";
 import { REQUIRED_CONFIRMATIONS } from "../config/confirmations.js";
 import { callWithFailover, parseRpcUrls } from "../config/rpcResilience.js";
+import { redisClient } from "../config/redis.js";
+import crypto from "crypto";
 
 function getRpcUrls(envVar: string): string[] {
   const raw = process.env[envVar];
@@ -70,13 +72,38 @@ export class ConfirmationTracker {
     this.isRunning = false;
   }
 
+  private async tryAcquireLock(): Promise<string | null> {
+    const lockKey = "confirmation:lock";
+    const token = crypto.randomUUID();
+    // TTL slightly longer than interval to survive a slow pass, but short enough to recover if holder crashes
+    const ttlSec = Math.ceil((this.intervalMs * 2) / 1000);
+    const acquired = await redisClient.set(lockKey, token, { NX: true, EX: ttlSec });
+    return acquired ? token : null;
+  }
+
+  private async releaseLock(token: string): Promise<void> {
+    const lockKey = "confirmation:lock";
+    const current = await redisClient.get(lockKey);
+    if (current === token) {
+      await redisClient.del(lockKey);
+    }
+  }
+
   private async loop(): Promise<void> {
     while (this.isRunning) {
+      let lockToken: string | null = null;
       try {
-        await this.checkPendingConfirmations();
-        await NotificationService.retryMissedNotifications();
+        lockToken = await this.tryAcquireLock();
+        if (!lockToken) {
+          logger.debug("ConfirmationTracker lock held by another instance - skipping cycle");
+        } else {
+          await this.checkPendingConfirmations();
+          await NotificationService.retryMissedNotifications();
+        }
       } catch (err) {
         logger.error({ err }, "Confirmation sweep failed");
+      } finally {
+        if (lockToken) await this.releaseLock(lockToken);
       }
       await new Promise((r) => setTimeout(r, this.intervalMs));
     }
@@ -457,10 +484,14 @@ export class ConfirmationTracker {
       "Confirmed - triggering event-mode sweep",
     );
 
-    const wallet = await Wallet.findOne({
+    const walletFilter: Record<string, unknown> = {
       blockchain: tx.blockchain,
       address: tx.address,
-    });
+    };
+    if (tx.blockchain === "TON" && tx.memo) {
+      walletFilter.memo = tx.memo;
+    }
+    const wallet = await Wallet.findOne(walletFilter);
 
     if (!wallet) {
       logger.warn(

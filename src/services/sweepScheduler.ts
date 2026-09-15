@@ -15,6 +15,8 @@ import {
   seedingGasStuckGauge,
 } from "../config/metrics.js";
 import { AlertService } from "./alertService.js";
+import { redisClient } from "../config/redis.js";
+import crypto from "crypto";
 
 function isBlockchain(value: string): value is Blockchain {
   return (BLOCKCHAIN_VALUES as readonly string[]).includes(value);
@@ -46,13 +48,35 @@ export class SweepScheduler {
     this.isRunning = false;
   }
 
+  private async tryAcquireLock(): Promise<string | null> {
+    const lockKey = "sweep:scheduler:lock";
+    const token = crypto.randomUUID();
+    const ttlSec = Math.ceil((this.intervalMs * 1.5) / 1000);
+    const acquired = await redisClient.set(lockKey, token, { NX: true, EX: ttlSec });
+    return acquired ? token : null;
+  }
+
+  private async releaseLock(token: string): Promise<void> {
+    const lockKey = "sweep:scheduler:lock";
+    const current = await redisClient.get(lockKey);
+    if (current === token) await redisClient.del(lockKey);
+  }
+
   private async loop(): Promise<void> {
     while (this.isRunning) {
+      let lockToken: string | null = null;
       try {
-        await this.runSweepPass();
-        await this.reclaimOrphanedSolanaPoolRows();
+        lockToken = await this.tryAcquireLock();
+        if (!lockToken) {
+          logger.debug("SweepScheduler lock held by another instance - skipping pass");
+        } else {
+          await this.runSweepPass();
+          await this.reclaimOrphanedSolanaPoolRows();
+        }
       } catch (err) {
         logger.error({ err }, "Sweep pass failed");
+      } finally {
+        if (lockToken) await this.releaseLock(lockToken);
       }
       await new Promise((r) => setTimeout(r, this.intervalMs));
     }
@@ -72,7 +96,9 @@ export class SweepScheduler {
         { status: "confirmed" },
         { status: "seeding_gas", updatedAt: { $lt: stuckCutoff } },
       ],
-    });
+    })
+      .sort({ createdAt: 1 })
+      .limit(1000);
 
     // Set every pass, even when there's nothing else to do below - a gauge
     // left unset after the count drops to zero would otherwise keep
@@ -177,7 +203,7 @@ export class SweepScheduler {
   }
 
   private async reclaimOrphanedSolanaPoolRows(): Promise<void> {
-    const allocatedRows = await SolanaPool.find({ isAllocated: true });
+    const allocatedRows = await SolanaPool.find({ isAllocated: true }).limit(1000);
     if (allocatedRows.length === 0) return;
 
     // Guard against a TOCTOU race: allocateSolanaFromPool claims a pool row
