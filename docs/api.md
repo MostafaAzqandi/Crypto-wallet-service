@@ -1,162 +1,159 @@
 # API Documentation
 
-Base path: `/api/v1/wallets` and `/api/v1/transactions`
+**Base URL:** `/api/v1`
 
-All endpoints require:
-- Header `x-api-key: <INTERNAL_API_SECRET>`
-- Caller IP present in `ALLOWED_EXCHANGE_IPS` (bypassed only when `NODE_ENV=development`)
-- Subject to rate limiting (100 requests / 15 minutes per IP, by default)
+**Processes:** `apiServer.ts` (port `5000`) serves all HTTP routes. `scannerWorker.ts` (port `5001`) serves `/health` and `/metrics` only — no trading routes.
 
-Unauthenticated or non-whitelisted requests receive `401`/`403` with a JSON error body; rate-limited requests receive `429`. All request bodies, params, and query strings are validated with Zod - malformed input receives a clean `400` naming the specific field and reason, before reaching any database query.
+## Authentication & Common Behavior
+
+All trading routes require:
+
+```
+x-api-key: <INTERNAL_API_SECRET>
+```
+
+* Secret compared with `crypto.timingSafeEqual` with length-padded buffers (`src/middlewares/auth.ts:6`).
+* Caller IP must be in `ALLOWED_EXCHANGE_IPS` (comma-separated, normalized via `ipaddr.js` for `::ffff:` mapped IPv4). Bypassed only when `NODE_ENV=development`. If IP cannot be determined, request is rejected `403` fail-closed.
+* Rate limited: `express-rate-limit` + `rate-limit-redis` shared via `REDIS_URL`, key prefix `rl:`, **100 req / 15 min per IP** (`src/middlewares/rateLimiter.ts:1`). 429 on exceed.
+
+**TRUST_PROXY** — `app.set("trust proxy", TRUST_PROXY)` is required when behind a reverse proxy/ALB, otherwise `req.ip` is spoofable. See `deployment.md` and `src/apiServer.ts:42`. Do not set speculatively.
+
+**Validation:** All bodies/params/queries validated by Zod via `src/middlewares/validate.ts:1`. Malformed input → `400` with field-level errors before any DB query (closes NoSQL injection).
+
+**Error envelope:**
+
+```json
+// operational (AppError)
+{ "status": "fail", "message": "reason" }
+// unexpected
+{ "status": "error", "message": "A critical backend event occurred. System administrators have been notified." }
+```
+
+Handled by `src/middlewares/errorHandler.ts:1` (generic in production, stack in dev).
 
 ---
 
-## Implemented
+## Wallets
 
 ### `POST /api/v1/wallets/deposit-address`
 
-Creates a deposit address for a user on a given blockchain if one doesn't already exist, or returns the existing one.
+Create or return a deposit address for a user on a chain. Idempotent — repeated call returns same address.
 
-**Request body**
+**Auth:** `x-api-key` + IP whitelist + rate limiter
+
+**Body** (`src/validators/walletValidators.ts:1`):
+
 ```json
-{
-  "userId": "string",
-  "blockchain": "ETHEREUM" | "BSC" | "TRON" | "BITCOIN" | "SOLANA" | "TON"
-}
+{ "userId": "user-123", "blockchain": "ETHEREUM" }
 ```
 
-**Response `200`**
+`blockchain` ∈ `ETHEREUM | BSC | TRON | BITCOIN | SOLANA | TON` (`src/types/index.ts:6`)
+
+**200 Response:**
+
 ```json
-{
-  "userId": "string",
-  "blockchain": "ETHEREUM",
-  "address": "0x...",
-  "memo": null
-}
+{ "userId": "user-123", "blockchain": "ETHEREUM", "address": "0xabc...", "memo": null }
 ```
 
-`memo` is a stable field on every response, on every chain - `null` for chains that don't use one (everything except TON today), and the disambiguating memo string for TON:
 ```json
-{
-  "userId": "string",
-  "blockchain": "TON",
-  "address": "EQC...",
-  "memo": "482013"
-}
+{ "userId": "user-123", "blockchain": "TON", "address": "EQC...", "memo": "482013" }
 ```
 
-`address` is always a plain string on every chain, including TON. (Previously TON returned `address` as a nested object - `{ "address": "...", "memo": "..." }` - while every other chain returned a bare string, forcing integrators to special-case TON. Both are now normalized to the flat shape above.)
-
-**Error responses** follow the shape:
-```json
-{ "status": "fail", "message": "..." }
-```
-for expected/operational errors, or
-```json
-{ "status": "error", "message": "A critical backend event occurred. System administrators have been notified." }
-```
-for unexpected failures (message intentionally generic in production).
-
----
+`memo` is stable on every chain — `null` except `TON` (shared master address `TON_MASTER_ADDRESS`, disambiguated by memo). `address` is always a flat string (normalized TON object previously). Uses Redis lock `wallet:lock:<chain>` + token-owned release `src/services/walletService.ts:69` to prevent index reuse.
 
 ### `GET /api/v1/wallets/:userId`
 
-Lists all of a user's deposit addresses across every chain they have one on.
+List all deposit addresses for a user.
 
-**Response `200`**
+**Params:** `userId` `^[a-zA-Z0-9_-]+$` `1..128`
+
+**200 Response:**
+
 ```json
 {
-  "userId": "string",
+  "userId": "user-123",
   "wallets": [
     { "blockchain": "ETHEREUM", "address": "0x...", "memo": null, "createdAt": "2026-07-15T00:00:00.000Z" },
     { "blockchain": "TON", "address": "EQC...", "memo": "482013", "createdAt": "2026-07-16T00:00:00.000Z" }
   ]
 }
 ```
-`memo` is always present, `null` when the chain doesn't use one - same normalization as the deposit-address endpoint above.
 
 ---
 
+## Transactions
+
 ### `GET /api/v1/transactions/:userId`
 
-Paginated transaction history for a user, newest first.
+Paginated history, newest first. Scoped to `userId`.
 
-**Query params** (all optional except none - all have defaults)
+**Params:** `userId` as above
+
+**Query** (`src/validators/walletValidators.ts:27`):
+
 ```
-page: number, default 1
-limit: number, default 20, max 100
-blockchain: one of the six supported chains
-status: "detected" | "confirmed" | "seeding_gas" | "completed" | "failed"
+page: int 1..10000 default 1
+limit: int 1..100 default 20
+blockchain: enum optional
+status: detected | confirmed | seeding_gas | completed | failed optional
 ```
 
-**Response `200`**
+**200 Response:**
+
 ```json
 {
-  "userId": "string",
-  "page": 1,
-  "limit": 20,
-  "total": 47,
-  "totalPages": 3,
+  "userId": "user-123",
+  "page": 1, "limit": 20, "total": 47, "totalPages": 3,
   "transactions": [
-    {
-      "txHash": "0x...",
-      "blockchain": "ETHEREUM",
-      "address": "0x...",
-      "amount": "0.05",
-      "asset": "ETH",
-      "status": "completed",
-      "blockNumber": 11360600,
-      "createdAt": "2026-07-15T00:00:00.000Z"
-    }
+    { "txHash": "0x...", "blockchain": "ETHEREUM", "address": "0x...", "amount": "0.05", "asset": "ETH", "status": "completed", "blockNumber": 11360600, "createdAt": "2026-07-15T00:00:00.000Z" }
   ]
 }
 ```
 
----
+`totalPages = ceil(total/limit)`. Controller `src/controllers/transactionController.ts:5`.
 
 ### `GET /api/v1/transactions/tx/:txHash`
 
-Looks up a single transaction by its on-chain hash.
+Lookup single transaction. **Requires `userId` query parameter** (IDOR closed — `src/controllers/transactionController.ts:48`, `src/routes/transactionRoutes.ts:19`).
 
-**Response `200`** - same shape as one entry in the list above, plus `userId` and `logIndex`.
+**Params:** `txHash` `^[a-zA-Z0-9]+$` `1..128`
 
-**Response `404`** if no transaction with that hash exists.
+**Query (required):** `userId` `^[a-zA-Z0-9_-]+$`
 
----
-
-## `GET /health`
-
-Not authenticated. Returns per-chain scanner status.
-
-**Response `200` (healthy) / `503` (degraded)**
-```json
-{
-  "status": "success" | "degraded",
-  "scanners": [
-    { "blockchain": "ETHEREUM", "status": "running" | "stopped" | "error" }
-  ],
-  "timestamp": "2026-07-15T00:00:00.000Z"
-}
+```
+GET /api/v1/transactions/tx/0xabc...?userId=user-123
 ```
 
+**200 Response:** single entry plus `userId`, `logIndex`:
+
+```json
+{ "txHash": "0x...", "blockchain": "ETHEREUM", "address": "0x...", "userId": "user-123", "amount": "0.05", "asset": "ETH", "status": "completed", "logIndex": 0, "blockNumber": 12345, "createdAt": "..." }
+```
+
+**404** if `{txHash, userId}` not found. **400** if `userId` missing/invalid.
+
 ---
 
-## Webhook (outbound: this service -> exchange backend)
+## Webhooks
 
-Fires at every status transition for a deposit: `detected` (scanner first sees it), `confirmed`/`failed` (after confirmation-depth tracking re-verifies it on-chain), and `completed` (after the sweeper moves it to the hot wallet). POSTs to `EXCHANGE_WEBHOOK_URL`.
+### Outbound `POST <EXCHANGE_WEBHOOK_URL>` (this service → exchange)
 
-**Headers**
+Fires at every transition: `detected` (first seen), `confirmed`/`failed` (after `ConfirmationTracker` depth check), `completed` (after `SweeperEngine` hot-wallet sweep). Via `src/services/notificationService.ts:1` → `src/services/queue/webhookQueue.ts:1` (BullMQ, 5 attempts exponential 5s, `jobId= status-blockchain-asset-txHash-address-logIndex`) → `src/services/queue/webhookWorker.ts:1` (10 concurrency, 8s abort).
+
+**Headers:**
+
 ```
 Content-Type: application/json
-X-Wallet-Signature: <hex HMAC-SHA256 of the raw request body, using WEBHOOK_SECRET>
+X-Wallet-Signature: <hex HMAC-SHA256(rawBody, WEBHOOK_SECRET)>
 X-Event-Id: <uuid>
 ```
 
-**Body**
+**Body** (`src/types/index.ts:35`):
+
 ```json
 {
   "eventId": "uuid",
-  "userId": "string",
+  "userId": "user-123",
   "blockchain": "ETHEREUM",
   "address": "0x...",
   "txHash": "0x...",
@@ -164,77 +161,83 @@ X-Event-Id: <uuid>
   "amount": "12.5",
   "asset": "USDT",
   "blockNumber": 12345,
-  "status": "detected" | "confirmed" | "failed" | "completed"
+  "status": "detected"
 }
 ```
-`blockNumber` is absent for account-polling chains (Solana, TON), which don't have an equivalent concept. Consumers should treat this field as optional.
 
-**Verification:** the exchange backend should recompute `HMAC-SHA256(rawBody, WEBHOOK_SECRET)` and compare it to `X-Wallet-Signature` (constant-time comparison) before trusting the payload. Verify against the *raw* request body bytes, not a re-serialized version, since JSON key ordering isn't guaranteed to round-trip identically.
+`blockNumber` absent for Solana/TON (account-polling). Verify `HMAC(rawBody, WEBHOOK_SECRET)` with constant-time compare on **raw bytes** (not re-serialized JSON). Delivery is at-least-once — handler must be idempotent on `eventId`. Credit balances on `confirmed`, not `detected` or `completed` (`docs/api.md:176`).
 
-**Delivery semantics:** at-least-once, with up to 5 retry attempts using exponential backoff (starting at 5s). Job IDs are scoped by `status`, `blockchain`, `asset`, `txHash`, `address`, and `logIndex`, so the multiple events for one deposit's lifecycle don't collide as duplicates with each other - but any single event can still be delivered more than once. The exchange backend's webhook handler must be idempotent on `eventId` (or on the same field combination), and should key its own status logic off the `status` field, not assume every delivery is a first-time detection.
-
-**Exchange-side guidance:** balance-crediting should key off `status: "confirmed"` - that's the point this system considers a deposit genuinely final and safe to act on. `status: "completed"` is this system's own internal bookkeeping (funds moved to the hot wallet) and shouldn't gate anything on the exchange's side; `status: "detected"` means "seen, not yet verified" and should not be treated as final.
-
----
+4xx responses are considered permanent (no retry); transient 5xx/timeout is retried.
 
 ### `POST /api/v1/webhooks/replay/:txHash`
 
-Manually re-triggers a webhook delivery for a known transaction - operational recovery tool for when the exchange missed a notification or its endpoint was down.
+Operational recovery — re-enqueue notification for a known transaction.
 
-**Response `200`**
+**Auth:** `x-api-key` + IP whitelist + rate limiter
+
+**Params:** `txHash` as above
+
+**Query (required):** `userId` as above (`src/controllers/webhookController.ts:6`, `src/routes/webhookRoutes.ts:12`)
+
+**200 Response:**
+
 ```json
 { "status": "success", "message": "Webhook replay enqueued", "txHash": "0x...", "currentStatus": "confirmed" }
 ```
-**Response `404`** if no transaction with that hash exists.
+
+**404** if `{txHash, userId}` not found.
 
 ---
+
+## Assets
 
 ### `GET /api/v1/assets`
 
-Lists configured assets, optionally filtered by `blockchain`.
+List `AssetConfig` (`src/models/AssetConfig.ts:1`). EVM `contractAddress` lowercased.
 
-**Query params**
-```
-blockchain: one of the six supported chains (optional)
-```
+**Query:** `blockchain` enum optional (`src/validators/commonValidators.ts:5`)
 
-**Response `200`**
+**200 Response:**
+
 ```json
-{
-  "assets": [
-    { "symbol": "USDT", "blockchain": "ETHEREUM", "type": "TOKEN", "contractAddress": "0x...", "decimals": 6, "minSweepThreshold": "10.0", "estimatedGasLimit": 65000 }
-  ]
-}
+{ "assets": [ { "symbol": "USDT", "blockchain": "ETHEREUM", "type": "TOKEN", "contractAddress": "0x...", "decimals": 6, "minSweepThreshold": "10.0", "estimatedGasLimit": 65000 } ] }
 ```
-
----
 
 ### `POST /api/v1/assets`
 
-Creates or updates an asset configuration, keyed by `{symbol, blockchain}`. Picked up by running scanners automatically within `TOKEN_CONFIG_SYNC_INTERVAL_MS` (default 5 min) - no restart required.
+Create/update keyed by `{symbol, blockchain}`. Picked up within `TOKEN_CONFIG_SYNC_INTERVAL_MS` (5m default) without restart. EVM lowercasing done explicitly in controller (Mongoose setter not triggered on `findOneAndUpdate`).
 
-**Request body**
+**Body** (`src/validators/assetConfigValidators.ts:1`):
+
 ```json
-{
-  "symbol": "USDT",
-  "blockchain": "ETHEREUM",
-  "type": "NATIVE" | "TOKEN",
-  "contractAddress": "0x...",
-  "decimals": 6,
-  "minSweepThreshold": "10.0",
-  "estimatedGasLimit": 65000
-}
+{ "symbol": "USDT", "blockchain": "ETHEREUM", "type": "TOKEN", "contractAddress": "0x...", "decimals": 6, "minSweepThreshold": "10.0", "estimatedGasLimit": 65000 }
 ```
-`contractAddress` must be `null`/omitted for `NATIVE` assets and set for `TOKEN` assets.
 
-**Response `200`** - the saved config, same shape as one entry in the list above.
+`contractAddress` `null`/omit for `NATIVE`. `minSweepThreshold` numeric string, `estimatedGasLimit >=1`.
 
-No delete endpoint yet - removing an asset a scanner is actively watching mid-operation is a riskier operation than adding one, left as a direct database operation for now.
+**200** returns saved doc. No `DELETE` — direct DB operation.
 
 ---
 
-## Planned (not yet implemented)
+## Health & Metrics
 
-Tracked in `roadmap.md`.
+### `GET /health`
 
-- Nothing currently tracked as planned-but-unbuilt in this file - see `roadmap.md` for open items beyond the API surface (test coverage, secrets management, scale-out).
+Unauthenticated.
+
+* **API** (`src/apiServer.ts:57`): always `200` `{ status:"success", process:"api", timestamp }`
+* **Worker** (`src/scannerWorker.ts:217`): `200` if all scanners `running`, `503` if any `stopped`/`error`, includes `scanners:[{blockchain,status}]`
+
+Suitable for liveness/readiness probes. Scrape via Prometheus uses `/metrics`, not `/health`.
+
+### `GET /metrics`
+
+Prometheus exposition. **Bearer** `Authorization: Bearer <METRICS_ACCESS_TOKEN>` validated via constant-time padded compare (`src/middlewares/validateMetricsAccess.ts:5`). Registry `src/config/metrics.ts:1` includes `collectDefaultMetrics` + `scanner_lag_blocks`, `scanner_status`, `deposits_detected_total`, `webhook_delivery_total`, `sweep_attempts_total`, `deposits_confirmed_not_swept`, `deposits_seeding_gas_stuck`, `rpc_circuit_breaker_state`.
+
+---
+
+## Rate Limiting & Validation Summary
+
+* Fixed window `100/15m` per IP, Redis-backed `rl:` namespace, shared across replicas.
+* All routes: `apiRateLimiter → validateExchangeAccess → validate(schema)`. Order prevents auth-bypass DoS.
+* Zod rejects `{"userId":{"$ne":null}}` before `Wallet.findOne` (NoSQL injection closed).

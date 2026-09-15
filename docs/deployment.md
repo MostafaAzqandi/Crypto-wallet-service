@@ -2,139 +2,191 @@
 
 ## Prerequisites
 
-- Node.js (version compatible with the ES2022/NodeNext TypeScript config in `tsconfig.json`)
-- MongoDB instance
-- Redis instance
-- RPC/API access for each chain being scanned (see environment variables below)
-- An external Vault/signing service already deployed and reachable (required for the sweeper once it's implemented; not required for address issuance and deposit detection alone)
+* Node.js 22 (matches `Dockerfile:1` `node:22-alpine` and `tsconfig.json:3` `ES2022/NodeNext`)
+* MongoDB 7+ (replica set recommended for transactions)
+* Redis 7+ (single instance suffices; cluster supported)
+* RPC/API for each enabled chain
+* External Vault/signing service reachable at `VAULT_SERVICE_URL` (required for Solana pool + sweeper; not required for address issuance/detection alone)
 
-## Install & run
+## Environment Validation (Fail-Fast)
+
+Both processes call `validateEnvironment("api"|"worker")` first (`src/apiServer.ts:9`, `src/scannerWorker.ts:8`). `src/config/env.ts:1` runs two passes (Zod field-level + cross-field conditional) and **exits 1 with full issue list** if any required var is missing/malformed. This catches a bad `SOLANA_RPC_URL`, `TON_RPC_URL` missing `/api/v2`, or `REDIS_HOST`/`REDIS_URL` miswire at boot, not mid-request.
+
+`LOG_LEVEL` from `.env` is applied via `reloadLogLevel()` after `dotenv.config()` (`src/config/logger.ts:17`).
+
+## Install & Run
+
+### Native
 
 ```bash
-npm install
+npm ci
+npm run build        # tsc → dist/
+# API process
+npm run start:api    # node dist/apiServer.js  (PORT 5000)
+# Worker process (scanners + sweeper + BullMQ)
+npm run start:worker # node dist/scannerWorker.js (metrics 5001)
 
-# Development (auto-reload)
-npm run dev
-
-# Production
-npm run build
-npm start
+# Dev (auto-reload)
+npm run dev:api      # tsx watch src/apiServer.ts
+npm run dev:worker   # tsx watch src/scannerWorker.ts
 ```
 
-## Environment variables
+`npm start` / `npm run dev` do not exist — use the explicit `start:api`/`start:worker` scripts (`package.json:7`).
 
-> **Not yet enforced at startup.** The application currently reads these via direct `process.env` access without a validation layer — a missing value typically surfaces as a runtime error the first time it's needed, not as a clean boot-time failure. See `roadmap.md` for the plan to add startup validation (e.g., Zod). Until then, double-check this list manually before deploying.
+### Docker
 
-### Core
+```bash
+docker build -t wallet-service .
+# API
+docker run --env-file .env -p 5000:5000 wallet-service
+# Worker (override CMD)
+docker run --env-file .env -p 5001:5001 wallet-service node dist/scannerWorker.js
+# Or via compose with monitoring stack:
+# docker-compose up --build -d   # define api + worker services in your compose
+```
 
-| Variable | Required | Purpose |
-|---|---|---|
-| `PORT` | No (defaults to `5000`) | HTTP port |
-| `NODE_ENV` | Yes | `development` bypasses the IP-whitelist check and enables verbose error output — **must** be set to something else in production |
-| `MONGO_URI` | Yes | MongoDB connection string |
-| `REDIS_URL` | Yes | Redis connection string for the app's own shared client (rate limiter, address cache, cursor store). Independent of the BullMQ vars below - the app's client never reads `REDIS_HOST`/`REDIS_PORT`, and silently falls back to `localhost` if unset. |
-| `ENABLE_SCANNERS` | No | Set to `true` to start all six blockchain scanners on boot. Currently an all-or-nothing switch per process — see `architecture.md`/`roadmap.md` for the plan to decouple scanners from API replicas |
+`.dockerignore:1` excludes `.env`, `.env.vault`, `metrics_token`, `test`, `dist`.
 
-### Queue (BullMQ / Redis for the job queue specifically)
+## Environment Variables
 
-| Variable | Required | Purpose |
-|---|---|---|
-| `REDIS_HOST` | Yes | Redis host used by the BullMQ connection. Independent of `REDIS_URL` above - BullMQ never reads it, and silently falls back to `127.0.0.1:6379` if unset. |
-| `REDIS_PORT` | Yes | Redis port used by the BullMQ connection - see note above. |
-| `REDIS_PASSWORD` | If applicable | Redis auth |
-
-### API security
+### Core (both processes)
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `INTERNAL_API_SECRET` | Yes | Shared secret the exchange backend sends as `x-api-key` |
-| `ALLOWED_EXCHANGE_IPS` | Yes (recommended) | Comma-separated IP allowlist for callers of this API. Defaults to loopback only if unset - **make sure this is set explicitly for any non-local deployment** |
-| `TRUST_PROXY` | No (deliberately unset by default) | Configures Express's trust-proxy setting so `ALLOWED_EXCHANGE_IPS` checks the real client IP correctly behind a reverse proxy/load balancer. Value depends entirely on the exchange's actual deployment topology - not guessed here. See the comment in `server.ts` and `security.md`'s "IP whitelisting" row before setting this. Do not set speculatively: an incorrect value is a security regression in either direction. |
+| `NODE_ENV` | Yes | `development` bypasses IP whitelist + verbose errors — must not be `development` in prod |
+| `MONGO_URI` | Yes | `mongodb://` or `mongodb+srv://` (`MONGO_URI_PATTERN`) |
+| `REDIS_URL` | Yes | App shared client: rate limiter, `scanner:addresses:*`, `CursorStore` (`src/config/redis.ts:4`). Independent of BullMQ vars — app never reads `REDIS_HOST`; falls back to `localhost:6379` if unset (caught by validation) |
+| `REDIS_HOST` | Yes | BullMQ queue/worker host (`src/services/queue/webhookQueue.ts:1`/`webhookWorker.ts:1`). Independent of `REDIS_URL` — BullMQ never reads it; falls back `127.0.0.1:6379` if unset (caught by validation) |
+| `REDIS_PORT` | Yes | BullMQ port, numeric |
+| `REDIS_PASSWORD` | If needed | BullMQ auth |
+| `METRICS_ACCESS_TOKEN` | Yes | Bearer for `GET /metrics` on **both** processes (`src/middlewares/validateMetricsAccess.ts:1`). Prometheus `authorization.credentials_file` → `monitoring/metrics_token` (gitignored) |
+| `PORT` | No (5000) | API HTTP |
+| `WORKER_METRICS_PORT` | No (5001) | Worker `/health`+`/metrics` |
+| `LOG_LEVEL` | No (info) | `debug`/`info`/etc; reloaded after dotenv |
+| `PROMETHEUS_URL` | No | For boot-time `/-/healthy` check + 30s target scrape verification (`src/config/metrics.ts:67,95`) |
+| `GRAFANA_URL` | No | Boot-time `/api/health` check |
 
-### Webhook delivery
-
-| Variable | Required | Purpose |
-|---|---|---|
-| `EXCHANGE_WEBHOOK_URL` | Yes | URL this service POSTs deposit events to |
-| `WEBHOOK_SECRET` | Yes | HMAC-SHA256 signing secret for outbound webhooks |
-
-### Address derivation (per chain)
-
-| Variable | Required | Purpose |
-|---|---|---|
-| `ETHEREUM_XPUB` | Yes (if ETH enabled) | Extended public key for Ethereum HD derivation |
-| `BSC_XPUB` | Yes (if BSC enabled) | Extended public key for BSC HD derivation |
-| `TRON_XPUB` | Yes (if TRON enabled) | Extended public key for TRON HD derivation |
-| `BITCOIN_XPUB` | Yes (if BTC enabled) | Extended public key (accepts `zpub`/`ypub`/`vpub`/`upub`, auto-normalized) for Bitcoin HD derivation |
-| `TON_MASTER_ADDRESS` | Yes (if TON enabled) | Shared TON deposit address; users are disambiguated by memo |
-| `VAULT_SERVICE_URL` | Yes (if Solana enabled) | External Vault endpoint used to replenish the Solana address pool when it runs low |
-
-### Blockchain connectivity
-
-All `*_RPC_URL` variables accept comma-separated lists for multi-URL failover. When multiple URLs are provided, each endpoint gets its own circuit breaker — if one URL fails or its circuit opens, the next URL is tried automatically.
+### API Process
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `BTC_RPC_URL` | Yes (if BTC enabled) | Bitcoin JSON-RPC node URL (supports comma-separated failover) |
-| `ETH_RPC_URL` | Yes (if ETH enabled) | Ethereum JSON-RPC provider URL (supports comma-separated failover) |
-| `BSC_RPC_URL` | Yes (if BSC enabled) | BSC JSON-RPC provider URL (supports comma-separated failover) |
-| `TRON_RPC_URL` | Yes (if TRON enabled) | TRON full-node HTTP API URL (supports comma-separated failover) |
-| `SOLANA_RPC_URL` | Yes (if Solana enabled) | Solana RPC endpoint (supports comma-separated failover) |
-| `TON_RPC_URL` | Yes (if TON enabled) | TON API base URL (supports comma-separated failover) |
-| `TONCENTER_API_KEY` | Recommended | API key for the TON RPC provider, to avoid public rate limits |
+| `INTERNAL_API_SECRET` | Yes (≥16 chars) | `x-api-key` shared secret, constant-time compare (`src/middlewares/auth.ts:6`) |
+| `ALLOWED_EXCHANGE_IPS` | Recommended | Comma `ip,ip` allowlist; defaults loopback only (`127.0.0.1,::1`). Normalized via `ipaddr.js` for `::ffff:` |
+| `TRUST_PROXY` | No (unset by default) | `app.set("trust proxy", TRUST_PROXY)`. Set to `1` behind single proxy you control, or proxy IP/CIDR, or leave unset for direct. Wrong value = `X-Forwarded-For` spoof or legit traffic drop. See `src/apiServer.ts:42` + `docs/security.md` |
 
-Example with failover:
+### Worker Process
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `INTERNAL_API_SECRET` | Yes (≥16) | Also Vault bearer token |
+| `EXCHANGE_WEBHOOK_URL` | Yes | Outbound deposit POST target |
+| `WEBHOOK_SECRET` | Yes (≥16) | HMAC-SHA256 for `X-Wallet-Signature` (`src/services/queue/webhookWorker.ts:1`) |
+| `ENABLE_SCANNERS` | No | `true` to start scanners. Scanners built only where `*_RPC_URL` set |
+| `ENABLE_SWEEPERS` | No | `true` to run sweeper (both `event` immediate` + scheduled catch-up). Worker logs `ENABLE_SWEEPERS is not true` otherwise |
+| `SWEEPER_MODE` | No (`scheduled` default interval via `resolveInterval`) | `event` (sweep on `confirmed`) or `scheduled` (every 4h + 30m catch-up). Both modes share `SweepScheduler` catch-up net |
+| `VAULT_SERVICE_URL` | If Solana enabled | Pool replenish (`/replenish-solana` 5000 batch) + signing (`/sign-transaction`, `/sign-solana-transaction`, 15s `vaultFetch` abort `src/services/sweeperEngine.ts:59`) |
+| `ENABLE_SCANNERS`/`ENABLE_SWEEPERS` | No | Feature flags — `false` by default |
+
+### Per-Chain Derivation & Hot Wallets
+
+Required **only when that chain's `*_RPC_URL` is set** (validated conditionally `src/config/env.ts:230`):
+
+| Variable | Chain | Purpose |
+|---|---|---|
+| `ETHEREUM_XPUB` / `BSC_XPUB` / `TRON_XPUB` / `BITCOIN_XPUB` | EVM/BTC/TRON | HD derivation (`src/services/addressService.ts:1`, `zpub` normalized via Base58Check) |
+| `TON_MASTER_ADDRESS` | TON | Shared deposit address, memo disambiguates (`AddressService.generateTonMemoConfig`) |
+| `HOT_WALLET_ADDRESS_ETHEREUM` etc | per chain | Sweep destination; required when `ENABLE_SWEEPERS=true` + chain enabled. TON uses `TON_MASTER_ADDRESS` as bookkeeping sweep — no separate hot var |
+| `HOT_WALLET_ADDRESS_SOLANA` | SOL | `feePayer` for Solana sweep |
+
+### Blockchain Connectivity (comma failover)
+
+All `*_RPC_URL` accept **comma-separated** lists. `parseRpcUrls` splits + `callWithFailover` tries each with per-URL circuit breaker (`RpcCircuitBreaker` CLOSED→OPEN→HALF_OPEN `src/config/rpcResilience.ts:40`, gauge `rpc_circuit_breaker_state`, `AlertService` on OPEN). Timeout via `opts.timeoutMs`.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ETH_RPC_URL` / `BSC_RPC_URL` / `TRON_RPC_URL` / `BTC_RPC_URL` / `SOLANA_RPC_URL` | If chain enabled | Valid URL each segment (`validateUrlList`). EVM/TRON/BTC use `callWithFailover` in scanners `evmScanner.ts:59` etc |
+| `TON_RPC_URL` | If TON enabled | Must include `/api/v2` path — TonCenter 404 trap validated `src/config/env.ts:273` |
+| `TONCENTER_API_KEY` | Recommended | `X-API-Key` for TON |
+
+Example:
+
 ```
 ETH_RPC_URL=https://rpc1.example.com,https://rpc2.example.com,https://rpc3.example.com
 ```
 
-### RPC rate-limit tuning
-
-If you're on a free-tier provider (Alchemy, Infura, etc.) that enforces compute-units-per-second limits, the scanner may hit rate errors. Tune these per-chain:
+### RPC Tuning
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `{CHAIN}_SCAN_BATCH_SIZE` | 10 | Number of blocks fetched per scan cycle |
-| `{CHAIN}_RPC_PACE_MS` | 200 | Delay (ms) between each RPC call within a batch — increase if you hit rate limits |
+| `{CHAIN}_SCAN_BATCH_SIZE` | 10 | Blocks per scan cycle |
+| `{CHAIN}_RPC_PACE_MS` | 200 | Delay between RPC calls in batch (increase on Alchemy 10 CUPS) |
 
-For Alchemy free tier (10 CUPS), a good starting point:
+Alchemy free-tier:
+
 ```
 ETH_SCAN_BATCH_SIZE=5
 ETH_RPC_PACE_MS=300
-BSC_SCAN_BATCH_SIZE=10
-BSC_RPC_PACE_MS=200
 ```
+
+### Sweeper & Alerting
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ALERT_WEBHOOK_URL` | — | Slack/Discord webhook for `AlertService` (log always, external only if set) |
+| `ALERT_COOLDOWN_MS` | 900000 (15m) | Per-key dedup |
+| `SWEEP_BACKLOG_ALERT_THRESHOLD` | 50 | `confirmed` not swept gauge |
+| `SEEDING_GAS_STUCK_THRESHOLD_MS` | 900000 | `seeding_gas` stuck → revert to `confirmed` |
+| `TOKEN_CONFIG_SYNC_INTERVAL_MS` | 300000 (5m) | Scanner `AssetConfig` refresh |
 
 ## Monitoring
 
-A local Prometheus + Grafana stack lives in `monitoring/` (`docker-compose.yml`, `prometheus.yml`):
+`monitoring/` holds `prometheus.yml`, `alerts.yml`, `alertmanager.yml.example`, `metrics_token` (gitignored). Run:
 
 ```bash
-cd monitoring
-docker-compose up -d
+cd monitoring && docker-compose up -d
+# Prometheus http://localhost:9090 (Status→Targets)
+# Grafana http://localhost:3001 admin / $GRAFANA_ADMIN_PASSWORD (admin default)
+# Connect Grafana → http://prometheus:9090, import dashboard: scanner_lag/status, deposits, webhooks, sweeps, backlog gauges
 ```
 
-Prometheus: `http://localhost:9090` (check Status -> Targets to confirm it's scraping `/metrics` successfully). Grafana: `http://localhost:3001`, login `admin` / whatever `GRAFANA_ADMIN_PASSWORD` is set to in `monitoring/.env` (gitignored - falls back to `admin` if unset, which is fine for local use only). Connect Grafana to Prometheus at `http://prometheus:9090` and import the dashboard covering scanner lag/status, deposit/webhook/sweep counters, and the two backlog gauges.
+`/metrics` on both processes requires `METRICS_ACCESS_TOKEN`. Prometheus `scrape_config` uses `authorization.credentials_file: /etc/prometheus/metrics_token`.
 
-### New environment variables
+## Health Checks
 
-| Variable | Required | Purpose |
-|---|---|---|
-| `ALERT_WEBHOOK_URL` | No | Slack/Discord-shaped incoming webhook for `AlertService`. Alerts always log via Pino regardless of whether this is set - unset just means no external delivery. |
-| `ALERT_COOLDOWN_MS` | No (default 900000 / 15min) | Minimum time between repeated alerts for the same condition, per alert key. |
-| `SWEEP_BACKLOG_ALERT_THRESHOLD` | No (default 50) | Confirmed-but-unswept deposit count that triggers a `sweep_backlog` alert. |
-| `NOTIFICATION_BACKLOG_ALERT_THRESHOLD` | No (default 20) | Missed-webhook-notification count that triggers a `notification_backlog` alert. |
+* `GET /health` (no auth) — API `200 {status:success, process:api}` always; Worker `200` if all scanners `running` else `503 degraded` with `scanners:[{blockchain,status}]` (`src/scannerWorker.ts:217`). Scanner status via `scanner_status` gauge.
+* `GET /metrics` — bearer auth, `200` Prometheus text.
 
-## Health checks
+Probe recommendation: liveness `GET /health`, readiness `GET /metrics` scrape success.
 
-`GET /health` is unauthenticated and reports per-chain scanner status (`running`/`stopped`/`error`) plus an overall `success`/`degraded` status. Suitable as a liveness/readiness probe today, though see `security.md` regarding whether this level of internal detail should be exposed without authentication in production.
+## Persistence & Resilience
 
-## Data seeding
+* **Cursors:** `CursorStore` (`src/services/scanners/cursorStore.ts:1`) stores `scanner:last_block:<chain>` and `scanner:last_lt:<chain>:<addr>` + `scanner:last_sig:solana:<addr>` in **Redis + Mongo fallback** (`src/models/ScannerCursor.ts:1` upsert, no TTL). Redis miss falls back to Mongo and warms Redis. DB fallback survives total Redis loss.
+* **Address cache:** `scanner:addresses:<chain>` `Set` warmed at boot from `Wallet`+`SolanaPool` (`src/scannerWorker.ts:37` `seedRedisAddressCache`), updated on `WalletService.getOrCreateAddress`.
+* **Graceful shutdown:** `SIGTERM`/`SIGINT` 15s drain: close HTTP, stop `ConfirmationTracker`/`SweepScheduler`/scanners, `webhookWorker.close()`, `mongoose.close()`, `redis.quit()` (`src/apiServer.ts:78`, `src/scannerWorker.ts:71`), `uncaughtException`/`unhandledRejection` also drain.
+* **Distributed locks:** `confirmation:lock` (`src/services/confirmationTracker.ts:75`) and `sweep:scheduler:lock` (`src/services/sweepScheduler.ts:51`) via Redis `NX EX` + token-owned `del` — safe to run multiple workers (one acquires, others skip cycle).
+* **Idempotency:** `Transaction {txHash,address,logIndex,memo}` unique, `{userId,blockchain}` unique; webhook `jobId= status-blockchain-asset-txHash-address-logIndex` scoped per status.
 
-`AssetConfig` (which chains/tokens are actively scanned) has no seed script or admin API yet — documents currently need to be inserted into MongoDB directly. See `roadmap.md`.
+## Scaling
 
-## Operational gaps to plan around until closed (see `roadmap.md`)
+* Scale `apiServer` horizontally (stateless, rate limiter shared via `REDIS_URL`).
+* Scale `scannerWorker` to ≥2 — locks prevent duplicate scans/sweeps; throughput scales by sharding chains via per-process `*_RPC_URL` env. For >10k wallets, move Solana/TON from per-address polling to push model (`docs/roadmap.md:65`).
 
-- No graceful shutdown handling — restarts/deploys can interrupt in-flight scanner work or webhook delivery without draining first.
-- No cursor persistence for block-based scanners — a restart causes each scanner to resume from the current chain tip, not where it left off. Plan deploy windows accordingly until this is fixed.
-- No horizontal-scaling guidance beyond "one process runs everything" — running multiple instances with `ENABLE_SCANNERS=true` on more than one will duplicate scanning work.
+## Secrets
+
+Plain `env` is dev-only. Prod: use KMS/HashiCorp Vault or SOPS-encrypted env files; `.env` stays gitignored (`69`), `gitleaks` runs in CI (`.github/workflows/ci.yml:60`, `.gitleaks.toml:1`). Rotate `INTERNAL_API_SECRET`/`WEBHOOK_SECRET`/`METRICS_ACCESS_TOKEN` independently.
+
+## Data Seeding
+
+```bash
+npm run build && node dist/scripts/seedAssets.js   # or src/scripts/seedAssets.ts
+# via admin API (no restart needed, 5m sync):
+POST /api/v1/assets  {symbol, blockchain, type, contractAddress, decimals, minSweepThreshold, estimatedGasLimit}
+```
+
+## Build & CI
+
+```bash
+npm ci && npm run lint && npx tsc --noEmit && npm run test:coverage && npm run build
+```
+
+CI (`.github/workflows/ci.yml:1`) runs `lint`, `typecheck`, `test`, `gitleaks`, `build` in parallel with concurrency cancel.
