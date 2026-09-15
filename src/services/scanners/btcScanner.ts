@@ -78,12 +78,13 @@ export class BtcScanner implements IBlockchainScanner {
   }
 
   private async btcRpcCall(method: string, params: unknown[]): Promise<any> {
+    const timeoutMs = Number(process.env.BTC_RPC_TIMEOUT_MS) || 60_000;
     return callWithFailover(
       "BITCOIN",
       this.rpcUrls,
       async (url) => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15_000);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
           const res = await fetch(url, {
             method: "POST",
@@ -99,7 +100,7 @@ export class BtcScanner implements IBlockchainScanner {
           clearTimeout(timer);
         }
       },
-      { timeoutMs: 20_000 },
+      { timeoutMs: Number(process.env.BTC_RPC_TIMEOUT_MS) ? Number(process.env.BTC_RPC_TIMEOUT_MS) + 5_000 : 65_000 },
     );
   }
 
