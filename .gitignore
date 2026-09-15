@@ -151,3 +151,8 @@ monitoring/alertmanager.yml
 
 # Graphify
 .graphify/
+
+# Vault credentials (AppRole role_id + secret_id)
+vault/credentials/
+vault/agent.hcl
+vault/templates/

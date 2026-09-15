@@ -173,7 +173,72 @@ Probe recommendation: liveness `GET /health`, readiness `GET /metrics` scrape su
 
 ## Secrets
 
-Plain `env` is dev-only. Prod: use KMS/HashiCorp Vault or SOPS-encrypted env files; `.env` stays gitignored (`69`), `gitleaks` runs in CI (`.github/workflows/ci.yml:60`, `.gitleaks.toml:1`). Rotate `INTERNAL_API_SECRET`/`WEBHOOK_SECRET`/`METRICS_ACCESS_TOKEN` independently.
+Plain `env` is dev-only. `.env` stays gitignored (`69`), `gitleaks` runs in CI (`.github/workflows/ci.yml:60`, `.gitleaks.toml:1`). Rotate `INTERNAL_API_SECRET`/`WEBHOOK_SECRET`/`METRICS_ACCESS_TOKEN` independently.
+
+### HashiCorp Vault (Production)
+
+The service supports HashiCorp Vault for secret management via Vault Agent sidecar injection.
+
+**Architecture:**
+```
+Vault Server (KV v2)
+  └── secret/data/wallet-service
+      ├── VAULT_MNEMONIC_ETH, HOT_WALLET_SOLANA_SECRET_KEY, ...
+
+Vault Agent (sidecar) → injects as env vars → app reads process.env
+```
+
+**Setup:**
+
+```bash
+# 1. Start Vault in dev mode (or use your existing cluster)
+export VAULT_DEV_ROOT_TOKEN_ID=root-token
+docker compose up vault -d
+
+# 2. Migrate secrets from .env.vault to Vault
+VAULT_TOKEN=root-token ./vault/vault-setup.sh
+
+# 3. Enable AppRole auth
+vault auth enable approle
+vault write auth/approle/role/wallet-service \
+  secret_id_ttl=0 \
+  token_num_uses=0 \
+  token_ttl=20m \
+  token_max_ttl=30m \
+  secret_id_num_uses=40
+
+# 4. Grant read access to the secret path
+vault policy write wallet-service - <<EOF
+path "secret/data/wallet-service" {
+  capabilities = ["read"]
+}
+EOF
+vault write auth/approle/role/wallet-service policies=wallet-service
+
+# 5. Get AppRole credentials
+vault read auth/approle/role/wallet-service/role-id
+vault write -f auth/approle/role/wallet-service/secret-id
+
+# 6. Store credentials (gitignored)
+mkdir -p vault/credentials
+echo '<role_id>' > vault/credentials/role_id
+echo '<secret_id>' > vault/credentials/secret_id
+
+# 7. Start full stack
+docker compose up -d
+```
+
+**Files:**
+- `vault/agent.hcl` — Vault Agent config (AppRole auth, template rendering)
+- `vault/templates/secrets.tpl` — Secret-to-env-var template
+- `vault/vault-setup.sh` — One-time migration script
+- `vault/credentials/` — AppRole role_id + secret_id (gitignored)
+
+**How it works:**
+1. Vault Agent authenticates via AppRole, gets a token
+2. Agent renders `secrets.tpl` → reads `secret/data/wallet-service` → writes env file
+3. `api` and `worker` containers read the injected env file at startup
+4. Agent renews token and re-fetches secrets on rotation
 
 ## Data Seeding
 
