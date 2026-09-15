@@ -1,0 +1,15 @@
+node_modules
+dist
+coverage
+.nyc_output
+.env
+.env.vault
+.git
+.gitignore
+monitoring/metrics_token
+monitoring/alertmanager.yml
+test
+docs
+.vscode
+.idea
+*.log

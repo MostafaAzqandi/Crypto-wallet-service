@@ -148,3 +148,6 @@ test/webhook-receiver.js
 dist/
 monitoring/metrics_token
 monitoring/alertmanager.yml
+
+# Graphify
+.graphify/

@@ -1,0 +1,7 @@
+title = "gitleaks config for crypto-wallet-service"
+[allowlist]
+  description = "allow example values in docs"
+  paths = [
+    '''docs/.*''',
+    '''monitoring/.*\.example''',
+  ]
