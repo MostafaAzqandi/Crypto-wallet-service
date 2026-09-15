@@ -39,6 +39,16 @@ import {
   seedingGasStuckGauge,
 } from "../../src/config/metrics.js";
 
+function mockTransactionFind(resolved: unknown[]) {
+  const limit = vi.fn().mockResolvedValue(resolved);
+  const sort = vi.fn().mockReturnValue({ limit });
+  (Transaction.find as any).mockReturnValue({ sort, limit });
+}
+function mockSolanaPoolFind(resolved: unknown[]) {
+  const limit = vi.fn().mockResolvedValue(resolved);
+  (SolanaPool.find as any).mockReturnValue({ limit });
+}
+
 function makeTx(overrides: Record<string, unknown> = {}) {
   return {
     blockchain: "ETHEREUM",
@@ -57,7 +67,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("does nothing when there are no confirmed or stuck-seeding-gas transactions", async () => {
-    (Transaction.find as any).mockResolvedValueOnce([]);
+    mockTransactionFind([]);
 
     await (scheduler as any).runSweepPass();
 
@@ -66,7 +76,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
 
   it("groups multiple confirmed transactions for the same wallet+asset and sweeps once with the accumulated total gated against minSweepThreshold", async () => {
     const txs = [makeTx({ amount: "0.3" }), makeTx({ amount: "0.4" })]; // 0.7 total
-    (Transaction.find as any).mockResolvedValueOnce(txs);
+    mockTransactionFind(txs);
     (AssetConfig.findOne as any).mockResolvedValueOnce({
       minSweepThreshold: "0.5",
     });
@@ -89,7 +99,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
       makeTx({ address: "0xa", amount: "1.0" }), // above threshold
       makeTx({ address: "0xb", amount: "0.1" }), // below threshold
     ];
-    (Transaction.find as any).mockResolvedValueOnce(txs);
+    mockTransactionFind(txs);
     (AssetConfig.findOne as any).mockResolvedValue({
       minSweepThreshold: "0.5",
     });
@@ -111,7 +121,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
 
   it("does NOT sweep when the accumulated total is still below minSweepThreshold", async () => {
     const txs = [makeTx({ amount: "0.1" }), makeTx({ amount: "0.1" })]; // 0.2 total
-    (Transaction.find as any).mockResolvedValueOnce(txs);
+    mockTransactionFind(txs);
     (AssetConfig.findOne as any).mockResolvedValueOnce({
       minSweepThreshold: "0.5",
     });
@@ -122,7 +132,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
   });
 
   it("skips a group if no matching Wallet document is found", async () => {
-    (Transaction.find as any).mockResolvedValueOnce([makeTx({ amount: "10" })]);
+    mockTransactionFind([makeTx({ amount: "10" })]);
     (AssetConfig.findOne as any).mockResolvedValueOnce({
       minSweepThreshold: "0.5",
     });
@@ -139,7 +149,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
       updatedAt: new Date(Date.now() - 60 * 60 * 1000),
     });
     const confirmedTx = makeTx({ address: "0xdef" });
-    (Transaction.find as any).mockResolvedValueOnce([stuckTx, confirmedTx]);
+    mockTransactionFind([stuckTx, confirmedTx]);
     (AssetConfig.findOne as any).mockResolvedValue({
       minSweepThreshold: "999999",
     }); // isolate from sweep/wallet calls
@@ -154,7 +164,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
   it("fires the sweep_backlog alert once the confirmed count exceeds SWEEP_BACKLOG_ALERT_THRESHOLD", async () => {
     process.env.SWEEP_BACKLOG_ALERT_THRESHOLD = "1";
     const txs = [makeTx({ address: "0xa" }), makeTx({ address: "0xb" })]; // 2 distinct wallets, 2 confirmed
-    (Transaction.find as any).mockResolvedValueOnce(txs);
+    mockTransactionFind(txs);
     // .mockResolvedValue (not Once) is deliberate here - the loop below
     // calls AssetConfig.findOne once per distinct group (2 groups in this
     // test), and both need the same huge threshold to isolate the alert
@@ -180,7 +190,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
       status: "seeding_gas",
       updatedAt: new Date(Date.now() - 60 * 60 * 1000),
     });
-    (Transaction.find as any).mockResolvedValueOnce([stuckTx]);
+    mockTransactionFind([stuckTx]);
     (AssetConfig.findOne as any).mockResolvedValueOnce({
       minSweepThreshold: "0.5",
     });
@@ -218,7 +228,7 @@ describe("SweepScheduler - runSweepPass grouping and thresholds", () => {
       address: "0xdef",
       status: "confirmed",
     });
-    (Transaction.find as any).mockResolvedValueOnce([stuckTx, confirmedTx]);
+    mockTransactionFind([stuckTx, confirmedTx]);
     (AssetConfig.findOne as any).mockResolvedValue({
       minSweepThreshold: "0.5",
     });
@@ -258,7 +268,7 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
       allocatedAt: new Date(Date.now() - 120_000), // allocated 2 min ago — past grace period
       save: vi.fn().mockResolvedValue(undefined),
     };
-    (SolanaPool.find as any).mockResolvedValueOnce([row]);
+    mockSolanaPoolFind([row]);
     (Wallet.findOne as any).mockResolvedValueOnce(null); // no matching Wallet - orphaned
 
     await (scheduler as any).reclaimOrphanedSolanaPoolRows();
@@ -277,7 +287,7 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
       allocatedAt: new Date(Date.now() - 5_000), // allocated 5s ago — within grace period
       save: vi.fn().mockResolvedValue(undefined),
     };
-    (SolanaPool.find as any).mockResolvedValueOnce([row]);
+    mockSolanaPoolFind([row]);
 
     await (scheduler as any).reclaimOrphanedSolanaPoolRows();
 
@@ -294,7 +304,7 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
       allocatedAt: new Date(Date.now() - 120_000), // past grace period, but Wallet exists
       save: vi.fn().mockResolvedValue(undefined),
     };
-    (SolanaPool.find as any).mockResolvedValueOnce([row]);
+    mockSolanaPoolFind([row]);
     (Wallet.findOne as any).mockResolvedValueOnce({ address: "SolAddr2" }); // matching Wallet found
 
     await (scheduler as any).reclaimOrphanedSolanaPoolRows();
@@ -304,7 +314,7 @@ describe("SweepScheduler - reclaimOrphanedSolanaPoolRows", () => {
   });
 
   it("does nothing when there are no allocated rows at all", async () => {
-    (SolanaPool.find as any).mockResolvedValueOnce([]);
+    mockSolanaPoolFind([]);
 
     await expect(
       (scheduler as any).reclaimOrphanedSolanaPoolRows(),
