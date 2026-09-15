@@ -56,6 +56,16 @@ function getTronWeb(url: string): InstanceType<typeof TronWeb> {
   return tw;
 }
 
+async function vaultFetch(url: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const EVM_NATIVE_CONFIG: Record<
   "ETHEREUM" | "BSC",
   { rpcEnvVar: string; hotWalletEnvVar: string }
@@ -224,7 +234,7 @@ export class SweeperEngine {
       "Sending to Vault for signing",
     );
 
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
@@ -404,7 +414,7 @@ export class SweeperEngine {
       "Requesting Vault signature for TRON sweep",
     );
 
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
@@ -587,7 +597,7 @@ export class SweeperEngine {
       "Requesting Vault signature for BTC sweep",
     );
 
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
@@ -869,7 +879,7 @@ export class SweeperEngine {
     address: string,
     messageBase64: string,
   ): Promise<string> {
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-solana-transaction`,
       {
         method: "POST",
@@ -1023,7 +1033,7 @@ export class SweeperEngine {
       "Requesting Vault signature for TRC20 sweep",
     );
 
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
@@ -1096,7 +1106,7 @@ export class SweeperEngine {
       { timeoutMs: 15_000 },
     );
 
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
@@ -1493,7 +1503,7 @@ export class SweeperEngine {
     derivationIndex: number,
     unsignedTx: string,
   ): Promise<string> {
-    const response = await fetch(
+    const response = await vaultFetch(
       `${process.env.VAULT_SERVICE_URL}/sign-transaction`,
       {
         method: "POST",
