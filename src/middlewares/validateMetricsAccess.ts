@@ -5,8 +5,13 @@ import crypto from "crypto";
 function timingSafeEqualStrings(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const expectedLen = Math.max(bufA.length, bufB.length);
+  const paddedA = Buffer.alloc(expectedLen);
+  const paddedB = Buffer.alloc(expectedLen);
+  bufA.copy(paddedA);
+  bufB.copy(paddedB);
+  const match = crypto.timingSafeEqual(paddedA, paddedB);
+  return match && bufA.length === bufB.length;
 }
 
 export const validateMetricsAccess = (req: Request, res: Response, next: NextFunction): void => {
