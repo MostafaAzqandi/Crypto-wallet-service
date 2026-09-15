@@ -8,6 +8,7 @@ import { scannerStatus } from "../../config/metrics.js";
 import { AlertService } from "../alertService.js";
 import { paginateSignaturesUntilCursor } from "./solanaSignaturePaginator.js";
 import { callWithFailover, CircuitOpenError } from "../../config/rpcResilience.js";
+import { CursorStore } from "./cursorStore.js";
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
@@ -160,9 +161,7 @@ export class SolanaScanner implements IBlockchainScanner {
    */
   private async processAccountSignatures(address: string): Promise<void> {
     const pubkey = new PublicKey(address);
-    const lastSeenSig = await redisClient.get(
-      `scanner:last_sig:solana:${address}`,
-    );
+    const lastSeenSig = await CursorStore.loadSolanaCursor(address);
 
     const { signatures: allSignatures, reachedCursor } =
       await paginateSignaturesUntilCursor(
@@ -203,11 +202,7 @@ export class SolanaScanner implements IBlockchainScanner {
       await this.checkSplTokenDeposit(address, tx, sigInfo.signature);
     }
 
-    await redisClient.set(
-      `scanner:last_sig:solana:${address}`,
-      allSignatures[0].signature,
-      { EX: 60 * 60 * 24 * 30 },
-    );
+    await CursorStore.saveSolanaCursor(address, allSignatures[0].signature);
   }
 
   private async checkNativeSolDeposit(
