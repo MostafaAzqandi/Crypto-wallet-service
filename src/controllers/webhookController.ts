@@ -8,8 +8,11 @@ export async function replayWebhook(
   res: Response,
 ): Promise<void> {
   const { txHash } = req.params;
+  const { userId } = req.query as { userId?: string };
 
-  const transaction = await Transaction.findOne({ txHash });
+  if (!userId) throw new AppError("userId query parameter is required", 400);
+
+  const transaction = await Transaction.findOne({ txHash, userId });
 
   if (!transaction) {
     throw new AppError("Transaction not found", 404);

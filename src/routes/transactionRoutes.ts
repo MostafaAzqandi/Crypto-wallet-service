@@ -6,6 +6,7 @@ import {
   userIdParamSchema,
   txHashParamSchema,
   paginationQuerySchema,
+  requiredUserIdQuerySchema,
 } from "../validators/walletValidators.js";
 import {
   listUserTransactions,
@@ -19,6 +20,7 @@ transactionRouter.get(
   apiRateLimiter,
   validateExchangeAccess,
   validate(txHashParamSchema, "params"),
+  validate(requiredUserIdQuerySchema, "query"),
   getTransactionByHash,
 );
 
