@@ -286,7 +286,8 @@ export class WalletService {
 
   private static async replenishAndAllocate(userId: string) {
     const lockKey = "wallet:lock:solana-replenish";
-    const lockAcquired = await redisClient.set(lockKey, "1", {
+    const lockToken = crypto.randomUUID();
+    const lockAcquired = await redisClient.set(lockKey, lockToken, {
       NX: true,
       EX: 30, // safety TTL in case the holder crashes mid-replenish
     });
@@ -320,17 +321,25 @@ export class WalletService {
     try {
       logger.warn("Solana pool empty! Triggering auto-replenish");
 
-      const response = await fetch(
-        `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+      const controller = new AbortController();
+      const vaultTimeout = setTimeout(() => controller.abort(), 15_000);
+      let response: Response;
+      try {
+        response = await fetch(
+          `${process.env.VAULT_SERVICE_URL}/replenish-solana`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${process.env.INTERNAL_API_SECRET}`,
+            },
+            body: JSON.stringify({ batchSize: 5000 }),
+            signal: controller.signal,
           },
-          body: JSON.stringify({ batchSize: 5000 }),
-        },
-      );
+        );
+      } finally {
+        clearTimeout(vaultTimeout);
+      }
 
       logger.debug({ responseOk: response.ok, responseStatus: response.status, blockchain: "SOLANA" }, "Vault replenish-solana API response received");
 
@@ -387,7 +396,10 @@ export class WalletService {
 
       return poolWallet;
     } finally {
-      await redisClient.del(lockKey);
+      const currentVal = await redisClient.get(lockKey);
+      if (currentVal === lockToken) {
+        await redisClient.del(lockKey);
+      }
     }
   }
 }
