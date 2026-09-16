@@ -35,17 +35,55 @@ npm run dev:worker   # tsx watch src/scannerWorker.ts
 
 ### Docker
 
+**Standalone:**
+
 ```bash
 docker build -t wallet-service .
 # API
 docker run --env-file .env -p 5000:5000 wallet-service
 # Worker (override CMD)
 docker run --env-file .env -p 5001:5001 wallet-service node dist/scannerWorker.js
-# Or via compose with monitoring stack:
-# docker-compose up --build -d   # define api + worker services in your compose
 ```
 
+**Docker Compose (full stack):**
+
+`docker-compose.yml` defines 6 services: `vault`, `api`, `worker`, `vault-agent`, `prometheus`, `grafana`.
+
+```bash
+# 1. Copy and fill env files
+cp .env.example .env          # app config
+cp .env.vault.example .env.vault  # mnemonics/keys (for Vault migration)
+
+# 2. Start everything
+docker compose up --build -d
+
+# 3. Verify
+curl http://localhost:5000/health   # API
+curl http://localhost:5001/health   # Worker
+# Prometheus: http://localhost:9090
+# Grafana:    http://localhost:3001 (admin / $GRAFANA_ADMIN_PASSWORD)
+```
+
+**Without Vault (local dev):** comment out `vault` and `vault-agent` services, set `*_MNEMONIC_*` directly in `.env`.
+
+**Without monitoring:** comment out `prometheus` and `grafana` services.
+
 `.dockerignore:1` excludes `.env`, `.env.vault`, `metrics_token`, `test`, `dist`.
+
+## Quick-Start Checklist
+
+From zero to a running local dev instance:
+
+1. **Prereqs running:** MongoDB (`mongod` or Docker), Redis (`redis-server` or Docker)
+2. **Env file ready:** `cp .env.example .env` — fill `MONGO_URI`, `REDIS_URL`, `REDIS_HOST`, `REDIS_PORT`, `METRICS_ACCESS_TOKEN` (minimum). Add `*_RPC_URL` for chains you want.
+3. **Build:** `npm ci && npm run build`
+4. **Validate:** `npm run start:api` — exits immediately with full error list if anything is missing (env validation runs first, before binding)
+5. **Start API:** `npm run start:api` (port 5000)
+6. **Start worker:** `npm run start:worker` (port 5001, metrics)
+7. **Verify:** `curl http://localhost:5000/health` → `{"status":"success","process":"api"}`
+8. **Test a deposit address:** `curl -X POST http://localhost:5000/api/v1/wallets/deposit-address -H "x-api-key: YOUR_SECRET" -H "Content-Type: application/json" -d '{"userId":"test-1","blockchain":"ETHEREUM"}'`
+
+For production with Vault: see § Secrets below. For Docker Compose: see § Docker above.
 
 ## Environment Variables
 
@@ -255,3 +293,48 @@ npm ci && npm run lint && npx tsc --noEmit && npm run test:coverage && npm run b
 ```
 
 CI (`.github/workflows/ci.yml:1`) runs `lint`, `typecheck`, `test`, `gitleaks`, `build` in parallel with concurrency cancel.
+
+## Troubleshooting
+
+### `TON_RPC_URL` must include `/api/v2`
+
+TonCenter requires the full path. Wrong: `https://toncenter.com`. Correct: `https://toncenter.com/api/v2`. The env validator catches this at boot (`src/config/env.ts:273`), but the resulting error in scanner logs is a silent 404 — no crash, just no TON deposits detected.
+
+### `REDIS_URL` and `REDIS_HOST` are not interchangeable
+
+They configure **two separate Redis connections**:
+- `REDIS_URL` — app shared client (rate limiter, address cache, cursor store)
+- `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD` — BullMQ queue/worker connection
+
+Setting one without the other boots fine but the unset side silently falls back to `localhost`. If your Redis is remote, both must be configured. Env validation catches this at boot.
+
+### `VAULT_SERVICE_URL` ≠ HashiCorp Vault
+
+- `VAULT_SERVICE_URL` — external transaction-signing service (HSM/Signer) for Solana pool replenish and sweep signing. Required when Solana is enabled + sweepers are on.
+- HashiCorp Vault (via Vault Agent) — secrets injection. Independent of `VAULT_SERVICE_URL`.
+
+These are two completely different services. Don't confuse them.
+
+### Solana requires `SOLANA_RPC_URL` for pool + sweep
+
+Address generation uses a pre-generated pool (`SolanaPool`). Without `SOLANA_RPC_URL`, the pool can't replenish and sweeping can't build transactions. The scanner also won't detect Solana deposits. Env validation requires this when Solana is enabled.
+
+### `NODE_ENV=production` required in prod
+
+`NODE_ENV=development` bypasses IP whitelist enforcement and enables verbose error responses. Must be `production` (or anything other than `development`) for real deployments.
+
+### `TRUST_PROXY` behind a reverse proxy
+
+If the service sits behind an ALB/nginx and you don't set `TRUST_PROXY`, `req.ip` returns the proxy's IP — not the client's. The IP whitelist sees the proxy, not the exchange. Set `TRUST_PROXY=1` behind a single trusted proxy. Wrong value is a security regression either way (see `security.md`). Leave unset for direct connections.
+
+### Scanner shows `running` but no deposits detected
+
+Check that `ENABLE_SCANNERS=true` in the worker's env. Scanners are only built for chains with a `*_RPC_URL` set. If `ETH_RPC_URL` is missing, the ETH scanner simply isn't instantiated — no error, just silence.
+
+### Sweep stuck at `seeding_gas`
+
+`SweepScheduler` reverts `seeding_gas` transactions back to `confirmed` on the next pass if the sweeper hasn't picked them up. If it stays stuck, check `VAULT_SERVICE_URL` is reachable and `ENABLE_SWEEPERS=true`. The sweeper logs `ENABLE_SWEEPERS is not true` if disabled.
+
+### Webhook never fires
+
+Verify `EXCHANGE_WEBHOOK_URL` is set in the worker env. Webhooks are delivered via BullMQ — check Redis connectivity (`REDIS_HOST`/`REDIS_PORT`). The webhook worker logs delivery attempts. Replay available via `POST /api/v1/webhooks/replay/:txHash`.

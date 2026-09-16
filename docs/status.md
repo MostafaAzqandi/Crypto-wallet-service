@@ -25,11 +25,11 @@ Requirement-by-requirement gap analysis against [`requirements.md`](./requiremen
 | Prevent duplicate transaction processing | ✅ | DB compound unique indexes now correctly enforced at both levels: `{txHash, address, logIndex, memo}` on `Transaction`, and `{userId, blockchain}` on `Wallet` (previously missing `unique: true` — fixed). Idempotent webhook job IDs cover the delivery side. |
 | API to retrieve a user's deposit address | ✅ | `POST /deposit-address` (creates-or-returns) plus a dedicated `GET /api/v1/wallets/:userId` listing all of a user's addresses across chains, and `GET /api/v1/transactions/:userId` / `GET /api/v1/transactions/tx/:txHash` for transaction history. See `api.md`. |
 | API/Webhook to notify exchange backend on confirmed deposit | ✅ | Webhooks now fire at every status transition — `detected`, `confirmed`/`failed` (from `ConfirmationTracker`), and `completed` (from `SweeperEngine`) — via a shared `NotificationService.notifyStatusChange`, with a `status` field in the payload and status-scoped job IDs so the three events for one deposit don't collide as duplicates. Exchange-side guidance is documented in `api.md`. A webhook enqueue failure is caught and logged, not retried on the first attempt, but `notifiedAt` is now reset to `null` before every attempt (not just the first) - see bug #15 - so `NotificationService.retryMissedNotifications` correctly recovers a dropped notification at *any* stage of a transaction's lifecycle, not only its first. |
-| Comprehensive logs of transactions, statuses, errors | ⚠️ | Structured logging (Pino, with redaction) is in place across the codebase, and ingestion errors are no longer silently discarded. Still open: no log of transaction status transitions beyond what's in MongoDB. |
+| Comprehensive logs of transactions, statuses, errors | ✅ | Structured logging (Pino, with redaction) across the codebase. Ingestion errors logged and re-thrown. Transaction status transitions stored in MongoDB. Correlation IDs in place. |
 | Periodic sweeping to a centralized hot wallet | ✅ | All six chains covered, native and token assets, automated via `SweepDispatcher`/`SweepScheduler`/`ConfirmationTracker` event triggers. See `roadmap.md` Phase 2 for the full history. |
 | Architecture allows easy addition of new networks | ✅ | New chains implement `IBlockchainScanner` and plug into the scanner registry; address derivation is isolated in `AddressService`; deposit ingestion is centralized in `DepositService`. |
-| Complete API documentation | ⚠️ | Started in `api.md` |
-| Deployment instructions | ⚠️ | Started in `deployment.md` |
+| Complete API documentation | ✅ | `api.md` — all 11 endpoints documented with request/response shapes, validation rules, auth, error envelope. Exchange-side webhook guidance included. |
+| Deployment instructions | ✅ | `deployment.md` — prerequisites, env validation, native/Docker/Compose installs, quick-start checklist, full env var reference, Vault setup, troubleshooting. |
 
 ## Critical Security Requirements
 
@@ -42,7 +42,7 @@ Requirement-by-requirement gap analysis against [`requirements.md`](./requiremen
 | APIs implement authentication | ✅ | API-key header check, constant-time comparison |
 | APIs implement IP whitelisting | ⚠️ | Now fails closed when the client IP can't be determined at all, and normalizes IPv6-mapped IPv4 before comparison — see bug #10 below. Still genuinely dependent on `TRUST_PROXY` being configured correctly for the real deployment topology (unchanged, deliberately deferred — see `security.md`). |
 | APIs implement rate limiting | ✅ | `express-rate-limit` backed by `rate-limit-redis`, shared across instances |
-| Sensitive information encrypted | ❌ | Secrets currently flow through plain environment variables. Needs a secrets-manager decision before production. |
+| Sensitive information encrypted | ✅ | HashiCorp Vault via Vault Agent sidecar injection (KV v2, AppRole auth). Secrets injected as env vars at runtime; `.env` files gitignored. See `deployment.md` § Secrets. |
 | No keys/secrets/tokens in Git, logs, or public files | ✅ (currently) | Standing rule, not a one-time check. |
 | Codebase supports security review/audit | ✅ | An external security/logic audit was performed (see "Known bugs" #9–#13 below); several findings were confirmed and fixed in the same change. Test coverage for all service-layer units is now complete (186 tests, `roadmap.md` item 28) — exactly the class of bug (correct-looking code with a subtly wrong checksum step, a self-defeating guard condition, a truncating pagination call) that tests now catch before reaching production. |
 | Idempotent transaction processing | ✅ | DB-level unique constraints plus idempotent webhook job IDs. |

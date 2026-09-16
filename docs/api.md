@@ -89,7 +89,7 @@ Paginated history, newest first. Scoped to `userId`.
 
 **Params:** `userId` as above
 
-**Query** (`src/validators/walletValidators.ts:27`):
+**Query** (`src/validators/walletValidators.ts:35`):
 
 ```
 page: int 1..10000 default 1
@@ -114,7 +114,7 @@ status: detected | confirmed | seeding_gas | completed | failed optional
 
 ### `GET /api/v1/transactions/tx/:txHash`
 
-Lookup single transaction. **Requires `userId` query parameter** (IDOR closed — `src/controllers/transactionController.ts:48`, `src/routes/transactionRoutes.ts:19`).
+Lookup single transaction. **Requires `userId` query parameter** (IDOR closed — `src/controllers/transactionController.ts:48`, `src/routes/transactionRoutes.ts:18`).
 
 **Params:** `txHash` `^[a-zA-Z0-9]+$` `1..128`
 

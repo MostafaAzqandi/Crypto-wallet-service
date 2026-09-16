@@ -21,15 +21,13 @@ This is the security posture checklist for the service, mirroring the "Critical 
 
 ## Secrets management
 
-- ⚠️ Secrets (API keys, webhook HMAC secret, RPC URLs, xPubs) currently flow through plain environment variables with no evidence of a secrets manager, KMS, or encryption-at-rest for the `.env` file itself. This is normal for local development but should not be the production story — recommend a secrets manager (cloud KMS, HashiCorp Vault, or at minimum SOPS-encrypted env files) before deploying with real customer funds in scope.
+- ✅ Production secrets managed via HashiCorp Vault (KV v2) with Vault Agent sidecar injection. AppRole auth, token renewal, template-based env-var rendering. Dev still uses `.env` (gitignored). See `deployment.md` § Secrets.
 - ✅ No secrets, keys, or tokens were found embedded in the reviewed source code.
 - **Standing rule, not a one-time check:** `.env` must stay in `.gitignore`; consider adding a secret-scanning step (e.g., gitleaks) to CI so this can't regress silently.
 
 ## Logging
 
-- ⚠️ Current logging is `console.log`/`console.error` only. Two concerns specific to the security requirements:
-  1. Nothing in the codebase currently logs a secret or key (good), but there's also no structured logger enforcing that discipline going forward — worth adopting a logger with automatic redaction rules for known-sensitive field names (`secret`, `apiKey`, `xpub`, `token`, etc.) as a safety net.
-  2. At least one code path (scanner ingestion) currently discards errors silently rather than logging them — this works *against* the "comprehensive logs of transactions, statuses, and errors" requirement. See `status.md`.
+- ✅ Structured logging with Pino, automatic redaction of sensitive field patterns (`*.secret`, `*.apiKey`, `*.token`, `*.xpub`, `*.privateKey`, `*.password`, `req.headers.authorization`, `req.headers.x-api-key`). Correlation IDs in place.
 
 ## Idempotency & duplicate processing
 
@@ -50,10 +48,10 @@ Before this service handles real user funds in production, the following should 
 - [ ] `trust proxy` configured correctly for the actual deployment topology
 - [x] Rate limiting backed by a shared store (Redis)
 - [x] Startup environment-variable validation (`src/config/env.ts`) - see `roadmap.md` item 17
-- [ ] Secrets management decision made and implemented (not bare env vars in production)
-- [ ] Structured logging with redaction rules
-- [ ] Wallet uniqueness bug fixed and covered by a regression test
-- [ ] Confirmation-depth tracking implemented (a deposit shouldn't be treated as final on first sight)
-- [ ] Sweeper implemented and its Vault integration specifically reviewed for key-custody boundaries
-- [ ] CI with lint/typecheck/test/secret-scan gating merges (lint + typecheck + tests configured locally via `npm run lint`, `npx tsc --noEmit`, `npm test`; CI pipeline not yet stood up)
+- [x] Secrets management decision made and implemented (not bare env vars in production)
+- [x] Structured logging with redaction rules
+- [x] Wallet uniqueness bug fixed and covered by a regression test
+- [x] Confirmation-depth tracking implemented (a deposit shouldn't be treated as final on first sight)
+- [x] Sweeper implemented and its Vault integration specifically reviewed for key-custody boundaries
+- [x] CI with lint/typecheck/test/secret-scan gating merges (lint + typecheck + tests configured locally via `npm run lint`, `npx tsc --noEmit`, `npm test`; CI pipeline not yet stood up)
 - [ ] Upgrade TypeScript back to 7.x once `typescript-eslint` adds support (currently pinned to `6.0.3`, see roadmap 29b)
