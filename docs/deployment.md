@@ -39,11 +39,13 @@ npm run dev:worker   # tsx watch src/scannerWorker.ts
 
 ```bash
 docker build -t wallet-service .
-# API
+# API (local dev — secrets in .env)
 docker run --env-file .env -p 5000:5000 wallet-service
 # Worker (override CMD)
 docker run --env-file .env -p 5001:5001 wallet-service node dist/scannerWorker.js
 ```
+
+In production, use Docker Compose with Vault Agent sidecar (see below) instead of `--env-file`.
 
 **Docker Compose (full stack):**
 
@@ -51,20 +53,31 @@ docker run --env-file .env -p 5001:5001 wallet-service node dist/scannerWorker.j
 
 ```bash
 # 1. Copy and fill env files
-cp .env.example .env          # app config
-cp .env.vault.example .env.vault  # mnemonics/keys (for Vault migration)
+cp .env.example .env              # non-secret config only (PORT, LOG_LEVEL, batch sizes)
 
-# 2. Start everything
+# 2. Seed Vault with secrets (one-time)
+#    Option A: from a secrets file
+vault kv put secret/data/wallet-service \
+  INTERNAL_API_SECRET=... \
+  WEBHOOK_SECRET=... \
+  METRICS_ACCESS_TOKEN=... \
+  ETH_RPC_URL=... \
+  BSC_RPC_URL=...
+
+#    Option B: from the test migration script (dev only)
+VAULT_TOKEN=root-token ./vault/vault-setup.sh
+
+# 3. Start everything
 docker compose up --build -d
 
-# 3. Verify
+# 4. Verify
 curl http://localhost:5000/health   # API
 curl http://localhost:5001/health   # Worker
 # Prometheus: http://localhost:9090
 # Grafana:    http://localhost:3001 (admin / $GRAFANA_ADMIN_PASSWORD)
 ```
 
-**Without Vault (local dev):** comment out `vault` and `vault-agent` services, set `*_MNEMONIC_*` directly in `.env`.
+**Without Vault (local dev):** comment out `vault` and `vault-agent` services, put all secrets directly in `.env`.
 
 **Without monitoring:** comment out `prometheus` and `grafana` services.
 
@@ -75,7 +88,7 @@ curl http://localhost:5001/health   # Worker
 From zero to a running local dev instance:
 
 1. **Prereqs running:** MongoDB (`mongod` or Docker), Redis (`redis-server` or Docker)
-2. **Env file ready:** `cp .env.example .env` — fill `MONGO_URI`, `REDIS_URL`, `REDIS_HOST`, `REDIS_PORT`, `METRICS_ACCESS_TOKEN` (minimum). Add `*_RPC_URL` for chains you want.
+2. **Env file ready:** `cp .env.example .env` — fill `MONGO_URI`, `REDIS_URL`, `REDIS_HOST`, `REDIS_PORT`, `METRICS_ACCESS_TOKEN` (minimum). Add `*_RPC_URL` for chains you want. For local dev, secrets can go directly in `.env`. For production, use Vault (see § Secrets).
 3. **Build:** `npm ci && npm run build`
 4. **Validate:** `npm run start:api` — exits immediately with full error list if anything is missing (env validation runs first, before binding)
 5. **Start API:** `npm run start:api` (port 5000)
@@ -83,7 +96,7 @@ From zero to a running local dev instance:
 7. **Verify:** `curl http://localhost:5000/health` → `{"status":"success","process":"api"}`
 8. **Test a deposit address:** `curl -X POST http://localhost:5000/api/v1/wallets/deposit-address -H "x-api-key: YOUR_SECRET" -H "Content-Type: application/json" -d '{"userId":"test-1","blockchain":"ETHEREUM"}'`
 
-For production with Vault: see § Secrets below. For Docker Compose: see § Docker above.
+For production with Vault: see § Secrets. For Docker Compose: see § Docker.
 
 ## Environment Variables
 
@@ -211,72 +224,127 @@ Probe recommendation: liveness `GET /health`, readiness `GET /metrics` scrape su
 
 ## Secrets
 
-Plain `env` is dev-only. `.env` stays gitignored (`69`), `gitleaks` runs in CI (`.github/workflows/ci.yml:60`, `.gitleaks.toml:1`). Rotate `INTERNAL_API_SECRET`/`WEBHOOK_SECRET`/`METRICS_ACCESS_TOKEN` independently.
+### Production: Vault injects all secrets
+
+In production, `.env` contains **non-secret config only**. All sensitive values come from HashiCorp Vault via Vault Agent sidecar injection. The app never calls Vault directly — it reads `process.env`, which is populated by both the orchestrator (for non-secrets) and Vault Agent (for secrets).
+
+```
+┌─────────────────────────────────────────┐
+│  .env (non-secrets, in orchestrator)    │
+│  PORT, LOG_LEVEL, ENABLE_SCANNERS,     │
+│  *_SCAN_BATCH_SIZE, *_RPC_PACE_MS, ... │
+└──────────────────┬──────────────────────┘
+                   ↓
+┌─────────────────────────────────────────┐
+│  process.env = orchestrator + Vault     │
+│  App reads process.env (indifferent     │
+│  to which source each var came from)    │
+└──────────────────┬──────────────────────┘
+                   ↑
+┌─────────────────────────────────────────┐
+│  Vault Agent sidecar                    │
+│  Injects: INTERNAL_API_SECRET,          │
+│  WEBHOOK_SECRET, METRICS_ACCESS_TOKEN,  │
+│  *_RPC_URL, *_XPUB, HOT_WALLET_*, ...  │
+└─────────────────────────────────────────┘
+```
+
+**What goes in Vault (secrets):**
+- `INTERNAL_API_SECRET`, `WEBHOOK_SECRET`, `METRICS_ACCESS_TOKEN`
+- `*_RPC_URL` (per-chain endpoints)
+- `*_XPUB` / `TON_MASTER_ADDRESS` (HD derivation keys)
+- `HOT_WALLET_ADDRESS_*` (sweep destinations)
+- `TONCENTER_API_KEY`
+
+**What stays in `.env` (non-secrets):**
+- `NODE_ENV`, `PORT`, `WORKER_METRICS_PORT`
+- `LOG_LEVEL`
+- `ENABLE_SCANNERS`, `ENABLE_SWEEPERS`, `SWEEPER_MODE`
+- `*_SCAN_BATCH_SIZE`, `*_RPC_PACE_MS`, `*_LOGS_RANGE_LIMIT`
+- `SWEEP_INTERVAL_MS`, `SWEEP_CATCHUP_INTERVAL_MS`
+- `ALERT_WEBHOOK_URL`, `ALERT_COOLDOWN_MS`
+- `ALLOWED_EXCHANGE_IPS`, `TRUST_PROXY`
+
+`.env` stays gitignored. `gitleaks` runs in CI (`.github/workflows/ci.yml:60`, `.gitleaks.toml:1`).
 
 ### HashiCorp Vault (Production)
-
-The service supports HashiCorp Vault for secret management via Vault Agent sidecar injection.
 
 **Architecture:**
 ```
 Vault Server (KV v2)
   └── secret/data/wallet-service
-      ├── VAULT_MNEMONIC_ETH, HOT_WALLET_SOLANA_SECRET_KEY, ...
+      ├── INTERNAL_API_SECRET
+      ├── WEBHOOK_SECRET
+      ├── METRICS_ACCESS_TOKEN
+      ├── ETH_RPC_URL, BSC_RPC_URL, ...
+      ├── ETHEREUM_XPUB, BSC_XPUB, ...
+      └── HOT_WALLET_ADDRESS_*, ...
 
-Vault Agent (sidecar) → injects as env vars → app reads process.env
+Vault Agent (sidecar) → AppRole auth → renders secrets.tpl → injects as env vars
+App container → reads process.env (no direct Vault calls)
 ```
 
-**Setup:**
+**Production setup (manual, one-time):**
 
 ```bash
-# 1. Start Vault in dev mode (or use your existing cluster)
-export VAULT_DEV_ROOT_TOKEN_ID=root-token
-docker compose up vault -d
-
-# 2. Migrate secrets from .env.vault to Vault
-VAULT_TOKEN=root-token ./vault/vault-setup.sh
-
-# 3. Enable AppRole auth
+# 1. Enable KV v2 and AppRole auth
+vault secrets enable -path=secret kv-v2
 vault auth enable approle
-vault write auth/approle/role/wallet-service \
-  secret_id_ttl=0 \
-  token_num_uses=0 \
-  token_ttl=20m \
-  token_max_ttl=30m \
-  secret_id_num_uses=40
 
-# 4. Grant read access to the secret path
+# 2. Create policy granting read access to the secret path
 vault policy write wallet-service - <<EOF
 path "secret/data/wallet-service" {
   capabilities = ["read"]
 }
 EOF
-vault write auth/approle/role/wallet-service policies=wallet-service
 
-# 5. Get AppRole credentials
+# 3. Create AppRole role linked to the policy
+vault write auth/approle/role/wallet-service \
+  secret_id_ttl=0 \
+  token_num_uses=0 \
+  token_ttl=20m \
+  token_max_ttl=30m \
+  secret_id_num_uses=40 \
+  policies=wallet-service
+
+# 4. Get AppRole credentials
 vault read auth/approle/role/wallet-service/role-id
 vault write -f auth/approle/role/wallet-service/secret-id
 
-# 6. Store credentials (gitignored)
+# 5. Store credentials (gitignored)
 mkdir -p vault/credentials
 echo '<role_id>' > vault/credentials/role_id
 echo '<secret_id>' > vault/credentials/secret_id
 
-# 7. Start full stack
+# 6. Seed secrets into Vault
+vault kv put secret/data/wallet-service \
+  INTERNAL_API_SECRET=your-secret-here \
+  WEBHOOK_SECRET=your-webhook-secret \
+  METRICS_ACCESS_TOKEN=your-metrics-token \
+  ETH_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY \
+  BSC_RPC_URL=https://bnb-mainnet.g.alchemy.com/v2/YOUR_KEY \
+  ETHEREUM_XPUB=xpub6... \
+  HOT_WALLET_ADDRESS_ETHEREUM=0x...
+
+# 7. Start the stack
 docker compose up -d
 ```
 
-**Files:**
-- `vault/agent.hcl` — Vault Agent config (AppRole auth, template rendering)
-- `vault/templates/secrets.tpl` — Secret-to-env-var template
-- `vault/vault-setup.sh` — One-time migration script
-- `vault/credentials/` — AppRole role_id + secret_id (gitignored)
+**Dev/test migration (optional):**
+
+`vault/vault-setup.sh` migrates `.env.vault` → Vault KV v2. This is a convenience script for local dev — not intended for production use. In production, seed secrets directly via `vault kv put` or your infrastructure-as-code pipeline.
 
 **How it works:**
 1. Vault Agent authenticates via AppRole, gets a token
 2. Agent renders `secrets.tpl` → reads `secret/data/wallet-service` → writes env file
 3. `api` and `worker` containers read the injected env file at startup
 4. Agent renews token and re-fetches secrets on rotation
+
+**Files:**
+- `vault/agent.hcl` — Vault Agent config (AppRole auth, template rendering)
+- `vault/templates/secrets.tpl` — Dynamic secret-to-env-var template (iterates all KV pairs)
+- `vault/vault-setup.sh` — Dev/test migration script (`.env.vault` → Vault)
+- `vault/credentials/` — AppRole role_id + secret_id (gitignored)
 
 ## Data Seeding
 
