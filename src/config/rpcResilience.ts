@@ -190,13 +190,14 @@ export async function callWithFailover<T>(
   chain: string,
   urls: string[],
   fn: (url: string) => Promise<T>,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; isRetryable?: (err: Error) => boolean },
 ): Promise<T> {
   if (urls.length === 0) {
     throw new Error(`No RPC URLs configured for ${chain}`);
   }
 
   const timeoutMs = opts?.timeoutMs ?? 10_000;
+  const isRetryable = opts?.isRetryable;
   let lastError: Error | undefined;
   const triedUrls: string[] = [];
 
@@ -236,7 +237,12 @@ export async function callWithFailover<T>(
             if (!settled) {
               settled = true;
               clearTimeout(timer);
-              circuitBreaker.recordFailure(key);
+              // If the caller considers this error retryable (e.g. eth_getLogs
+              // block range too wide), don't count it as a circuit breaker failure.
+              // The caller will handle the retry logic (e.g. halving the range).
+              if (!isRetryable || !isRetryable(err)) {
+                circuitBreaker.recordFailure(key);
+              }
               reject(err);
             }
           })

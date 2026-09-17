@@ -366,7 +366,12 @@ export class EvmScanner implements IBlockchainScanner {
               toBlock: currentEnd,
               topics: [ERC20_TRANSFER_TOPIC],
             }),
-          { timeoutMs: 10_000 },
+          {
+            timeoutMs: 10_000,
+            // "Internal error" on eth_getLogs means block range too wide —
+            // we retry with halving, so don't count it as a circuit breaker failure.
+            isRetryable: (err) => (err.message ?? "").includes("Internal error"),
+          },
         );
         logger.trace({ blockchain: this.blockchain, fromBlock: currentStart, toBlock: currentEnd, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
 
