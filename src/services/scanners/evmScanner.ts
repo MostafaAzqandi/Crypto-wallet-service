@@ -348,48 +348,75 @@ export class EvmScanner implements IBlockchainScanner {
     toBlock: number,
     abiCoder: ethers.AbiCoder,
   ): Promise<void> {
-      const logs = await callWithFailover(
-      this.blockchain,
-      this.rpcUrls,
-      (url) =>
-        this.getProvider(url).getLogs({
-          fromBlock,
-          toBlock,
-          topics: [ERC20_TRANSFER_TOPIC],
-        }),
-      { timeoutMs: 10_000 },
-    );
-    logger.trace({ blockchain: this.blockchain, fromBlock, toBlock, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
+    // Retry with halving: some providers (e.g. Alchemy free tier) reject
+    // eth_getLogs with "Internal error" when the block range is too wide.
+    // Instead of failing the entire scan, halve the range and retry.
+    let range = toBlock - fromBlock + 1;
+    let currentStart = fromBlock;
 
-    for (const log of logs) {
-      if (!log.topics[1] || !log.topics[2]) continue;
-
-      const contractLower = log.address.toLowerCase();
-      const tokenConfig = this.supportedTokens.get(contractLower);
-      if (!tokenConfig) continue;
-
-      // Extract raw target recipient layout from topic
-      const cleanAddress = "0x" + log.topics[2].slice(26);
-      const addressLower = cleanAddress.toLowerCase();
-
-      const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
-      const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
-
-      if (isUserWallet) {
-        const decoded = abiCoder.decode(["uint256"], log.data);
-        const rawValue: bigint = decoded[0];
-        const amount = ethers.formatUnits(rawValue, tokenConfig.decimals);
-
-        // Pipe token logs straight to the shared execution layer
-        await DepositService.processDeposit(
+    while (currentStart <= toBlock) {
+      const currentEnd = Math.min(currentStart + range - 1, toBlock);
+      try {
+        const logs = await callWithFailover(
           this.blockchain,
-          addressLower,
-          log.transactionHash,
-          amount,
-          tokenConfig.symbol,
-          log.index,
-          log.blockNumber,
+          this.rpcUrls,
+          (url) =>
+            this.getProvider(url).getLogs({
+              fromBlock: currentStart,
+              toBlock: currentEnd,
+              topics: [ERC20_TRANSFER_TOPIC],
+            }),
+          { timeoutMs: 10_000 },
         );
+        logger.trace({ blockchain: this.blockchain, fromBlock: currentStart, toBlock: currentEnd, logsFound: logs.length }, "ERC20 transfer logs chunk fetched");
+
+        for (const log of logs) {
+          if (!log.topics[1] || !log.topics[2]) continue;
+
+          const contractLower = log.address.toLowerCase();
+          const tokenConfig = this.supportedTokens.get(contractLower);
+          if (!tokenConfig) continue;
+
+          // Extract raw target recipient layout from topic
+          const cleanAddress = "0x" + log.topics[2].slice(26);
+          const addressLower = cleanAddress.toLowerCase();
+
+          const redisKey = `scanner:addresses:${this.blockchain.toLowerCase()}`;
+          const isUserWallet = await redisClient.sIsMember(redisKey, addressLower);
+
+          if (isUserWallet) {
+            const decoded = abiCoder.decode(["uint256"], log.data);
+            const rawValue: bigint = decoded[0];
+            const amount = ethers.formatUnits(rawValue, tokenConfig.decimals);
+
+            // Pipe token logs straight to the shared execution layer
+            await DepositService.processDeposit(
+              this.blockchain,
+              addressLower,
+              log.transactionHash,
+              amount,
+              tokenConfig.symbol,
+              log.index,
+              log.blockNumber,
+            );
+          }
+        }
+
+        // Success — advance past the processed range
+        currentStart = currentEnd + 1;
+        range = toBlock - fromBlock + 1; // reset to original for next chunk
+      } catch (err: any) {
+        const msg = err?.message ?? String(err);
+        if (msg.includes("Internal error") && range > 1) {
+          range = Math.max(1, Math.floor(range / 2));
+          logger.warn(
+            { blockchain: this.blockchain, fromBlock: currentStart, toBlock: currentEnd, newRange: range },
+            "eth_getLogs rejected block range (Internal error) - halving range and retrying",
+          );
+          // Don't advance currentStart — retry same block with smaller range
+        } else {
+          throw err;
+        }
       }
     }
   }
