@@ -10,6 +10,15 @@ import { CircuitOpenError, callWithFailover } from "../../config/rpcResilience.j
 
 const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 60_000;
+// Safety cap on backward pagination within a single pass; on testnet wallets
+// transaction history resets regularly, so this bounds a worst-case pass.
+const MAX_TON_SCAN_PAGES = 5;
+// TON testnet lite servers prune old blocks periodically. When an account's
+// last transaction falls inside pruned history, getTransactions fails with
+// LITE_SERVER_UNKNOWN permanently until the account transacts again. Backing
+// off per failing address keeps such frozen accounts from spamming the logs.
+const TON_ACCOUNT_COOLDOWN_MS = Number(process.env.TON_ACCOUNT_ERROR_COOLDOWN_MS) || 30 * 60 * 1000;
+const MAX_COOLDOWN_ENTRIES = 128;
 
 export class TonScanner implements IBlockchainScanner {
   public blockchain: Blockchain = "TON";
@@ -25,6 +34,10 @@ export class TonScanner implements IBlockchainScanner {
   // Dynamic memory cache for Jettons mapped by their configuration identifier
   private supportedTokens: Map<string, { symbol: string; decimals: number }> =
     new Map();
+
+  // Per-address cooldowns for accounts whose on-chain history is temporarily
+  // unreadable (pruned testnet blocks). Maps address -> cooldown end timestamp.
+  private addressCooldowns = new Map<string, number>();
 
   constructor(rpcUrls: string[], pollIntervalMs = 5000) {
     this.rpcUrls = rpcUrls;
@@ -135,19 +148,34 @@ export class TonScanner implements IBlockchainScanner {
   }
 
   private async processTonAccountTransactions(address: string): Promise<void> {
-    const lastSeenLt = await CursorStore.loadAddressCursor(
+    const cooldownUntil = this.addressCooldowns.get(address) ?? 0;
+    if (cooldownUntil > Date.now()) {
+      logger.debug({ address, cooldownUntil }, "TON account in error cooldown - skipping");
+      return;
+    }
+
+    const savedCursor = await CursorStore.loadAddressCursor(
       this.blockchain,
       address,
     );
+    // Cursor semantics: newest transaction logical time already ingested.
+    // Compared as BigInt since lts are decimal strings that exceed Number.MAX_SAFE_INTEGER.
+    const cursorLt: bigint | null = savedCursor ? BigInt(savedCursor) : null;
     let newestLtThisPass: string | null = null;
     let paginationLt: string | undefined;
     let paginationHash: string | undefined;
+    let pages = 0;
 
     while (true) {
+      // Query the chain head. Do NOT send to_lt=cursor: toncenter's getTransactions
+      // with to_lt seeks INTO history (it returns transactions older than the given
+      // lt), and testnet/non-archival lite servers prune old logical times - that's
+      // what produced the endless "LITE_SERVER_UNKNOWN: lt not in db" failures and
+      // also meant new deposits at the head were never inspected again.
+      // Instead: fetch newest-first pages and apply cursor-awareness client-side.
       const params = new URLSearchParams({
         address,
         limit: "100",
-        ...(lastSeenLt && { to_lt: lastSeenLt }),
         ...(paginationLt && { lt: paginationLt }),
         ...(paginationHash && { hash: paginationHash }),
       });
@@ -176,6 +204,37 @@ export class TonScanner implements IBlockchainScanner {
       );
 
       if (!resData.ok || !resData.result) {
+        const errMsg: string = resData?.error ?? "";
+        if (
+          typeof errMsg === "string" &&
+          (errMsg.includes("lt not in db") || errMsg.includes("cannot compute block"))
+        ) {
+          // The account's transaction history references blocks the node has
+          // pruned - permanent until the account transacts again. Cool the
+          // address down instead of retrying every 5s forever.
+          const cooldownUntil = Date.now() + TON_ACCOUNT_COOLDOWN_MS;
+          if (this.addressCooldowns.size >= MAX_COOLDOWN_ENTRIES) {
+            // Drop expired/oldest entries to bound memory; errors re-add as needed.
+            for (const [key, until] of this.addressCooldowns) {
+              if (until <= Date.now()) this.addressCooldowns.delete(key);
+            }
+            if (this.addressCooldowns.size >= MAX_COOLDOWN_ENTRIES) {
+              const firstKey = this.addressCooldowns.keys().next().value;
+              if (firstKey !== undefined) this.addressCooldowns.delete(firstKey);
+            }
+          }
+          this.addressCooldowns.set(address, cooldownUntil);
+          logger.warn(
+            {
+              address,
+              err: errMsg,
+              cooldownMinutes: Math.round(TON_ACCOUNT_COOLDOWN_MS / 60_000),
+            },
+            "TON account history unreadable (pruned blocks) - cooling down address",
+          );
+          return;
+        }
+        // Head-only queries rarely fail otherwise; log once and retry next cycle.
         logger.warn(
           { address, resData },
           "TON getTransactions call did not return ok/result",
@@ -191,18 +250,41 @@ export class TonScanner implements IBlockchainScanner {
         newestLtThisPass = resData.result[0].transaction_id.lt;
       }
 
+      let sawProcessed = false;
       for (const tonTx of resData.result) {
+        const lt = BigInt(tonTx.transaction_id.lt);
+        if (cursorLt !== null && lt <= cursorLt) {
+          // Pages are newest-first, so the first item at/below the cursor marks
+          // already-ingested history: skip it, keep scanning the rest of this
+          // page defensively, and stop paginating further back below.
+          sawProcessed = true;
+          continue;
+        }
         await this.processSingleTonTransaction(address, tonTx);
       }
 
+      // Stop when the provider ran dry or we reached pre-cursor history.
       if (resData.result.length < 100) break;
+      if (sawProcessed) break;
+
+      if (++pages >= MAX_TON_SCAN_PAGES) {
+        logger.warn(
+          { address, pages },
+          "TON pagination capped - deferring older transactions to next pass",
+        );
+        break;
+      }
 
       const oldest = resData.result[resData.result.length - 1];
       paginationLt = oldest.transaction_id.lt;
       paginationHash = oldest.transaction_id.hash;
     }
 
-    if (newestLtThisPass) {
+    // Advance the cursor only forward; never regress on a partial/failed pass.
+    if (
+      newestLtThisPass &&
+      (cursorLt === null || BigInt(newestLtThisPass) > cursorLt)
+    ) {
       await CursorStore.saveAddressCursor(
         this.blockchain,
         address,
