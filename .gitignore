@@ -152,6 +152,9 @@ monitoring/alertmanager.yml
 # Graphify
 .graphify/
 
+# Personal study notes (never publish)
+learning/
+
 # Vault credentials (AppRole role_id + secret_id)
 vault/credentials/
 vault/agent.hcl
